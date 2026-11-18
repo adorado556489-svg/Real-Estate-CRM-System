@@ -1,0 +1,86 @@
+﻿using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore;
+using RealEstate.domain.entities;
+using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace RealEstate.infrastructure.data
+{
+    public class MasterCRMdbContext : IdentityDbContext
+    {
+        public DbSet<Company> Companies => Set<Company>();
+
+        public DbSet<CompanyDatabase> CompanyDatabases => Set<CompanyDatabase>();
+
+        public DbSet<Device> Devices => Set<Device>();
+
+        public MasterCRMdbContext(DbContextOptions<MasterCRMdbContext> options) : base(options) { }
+
+        protected override void OnModelCreating(ModelBuilder builder)
+        {
+            base.OnModelCreating(builder);
+
+            builder.Entity<Company>(static entity =>
+            {
+                entity.HasKey(e => e.CompanyId);
+
+                entity.Property(x => x.CompanyCode)
+                .HasMaxLength(50)
+                .IsRequired();
+
+                entity.Property(e => e.CompanyName)
+                .HasMaxLength(200)
+                .IsRequired();
+
+                entity.HasIndex(e => e.CompanyCode)
+                    .IsUnique();
+            });
+
+
+            builder.Entity<Device>(entity =>
+            {
+                entity.HasKey(x => x.DeviceId);
+
+                entity.Property(x => x.DeviceCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.DeviceName)
+                    .HasMaxLength(200)
+                    .IsRequired();
+
+                entity.HasOne(x => x.Company)
+                    .WithMany(x => x.Devices)
+                    .HasForeignKey(x => x.CompanyId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => new { x.CompanyId, x.DeviceCode })
+                    .IsUnique();
+            });
+
+
+            builder.Entity<CompanyDatabase>(entity =>
+            {
+                entity.HasKey(x => x.Id);
+
+                entity.Property(x => x.CompanyCode)
+                .HasMaxLength(200)
+                .IsRequired();
+
+                entity.Property(x => x.CompanyName)
+                .HasMaxLength(200)
+                .IsRequired();
+
+                entity.HasOne<Company>()
+                .WithMany()
+                .HasForeignKey(x => x.CompanyId)
+                .OnDelete(DeleteBehavior.Restrict);
+
+
+
+            });
+
+        }
+    }
+}

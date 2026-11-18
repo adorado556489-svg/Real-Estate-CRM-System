@@ -1,0 +1,138 @@
+using System.ComponentModel;
+using RealEstate.desktop.Styling;
+
+namespace RealEstate.desktop.Controls;
+
+/// <summary>
+/// White content card (8px radius, 1px border) with optional serif title, subtitle and header link.
+/// Child controls are laid out inside the area below the header.
+/// </summary>
+public class CardPanel : Panel
+{
+    private readonly CardActionLink _link = new() { Visible = false };
+    private string _title = string.Empty;
+    private string _subtitle = string.Empty;
+    private int _contentInset = Theme.Metrics.CardInset;
+
+    public CardPanel()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        DoubleBuffered = true;
+        BackColor = Theme.White;
+
+        _link.Click += (_, _) => ActionClicked?.Invoke(this, EventArgs.Empty);
+        Controls.Add(_link);
+    }
+
+    /// <summary>Raised when the header link is activated (mouse, Enter or Space).</summary>
+    public event EventHandler? ActionClicked;
+
+    [Category("Appearance"), DefaultValue("")]
+    public string Title
+    {
+        get => _title;
+        set
+        {
+            _title = value ?? string.Empty;
+            AccessibleName = _title;
+            PerformLayout();
+            Invalidate();
+        }
+    }
+
+    [Category("Appearance"), DefaultValue("")]
+    public string Subtitle
+    {
+        get => _subtitle;
+        set
+        {
+            _subtitle = value ?? string.Empty;
+            AccessibleDescription = _subtitle;
+            Invalidate();
+        }
+    }
+
+    [Category("Appearance"), DefaultValue("")]
+    public string ActionText
+    {
+        get => _link.Text;
+        set
+        {
+            _link.Text = value ?? string.Empty;
+            _link.Visible = _link.Text.Length > 0;
+            PerformLayout();
+            Invalidate();
+        }
+    }
+
+    [Category("Behavior"), DefaultValue(0)]
+    public int ActionTabIndex
+    {
+        get => _link.TabIndex;
+        set => _link.TabIndex = value;
+    }
+
+    /// <summary>Horizontal inset (logical px) for child content; rows with their own padding use less.</summary>
+    [Category("Layout"), DefaultValue(Theme.Metrics.CardInset)]
+    public int ContentInset
+    {
+        get => _contentInset;
+        set
+        {
+            _contentInset = Math.Max(0, value);
+            PerformLayout();
+        }
+    }
+
+    private bool HasHeader => _title.Length > 0;
+
+    public override Rectangle DisplayRectangle
+    {
+        get
+        {
+            int inset = this.Px(_contentInset);
+            int top = HasHeader ? this.Px(Theme.Metrics.CardHeader) : this.Px(Theme.Metrics.CardInset);
+            int bottom = this.Px(Theme.Metrics.CardBottomInset);
+            return new Rectangle(inset, top, Math.Max(0, Width - inset * 2), Math.Max(0, Height - top - bottom));
+        }
+    }
+
+    protected override void OnLayout(LayoutEventArgs levent)
+    {
+        base.OnLayout(levent);
+
+        if (_link.Visible)
+        {
+            var size = _link.GetIdealSize();
+            _link.Bounds = new Rectangle(Width - this.Px(12) - size.Width, this.Px(15), size.Width, size.Height);
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        Surface.PaintCard(g, this, Theme.Border);
+
+        if (!HasHeader)
+        {
+            return;
+        }
+
+        int inset = this.Px(Theme.Metrics.CardInset);
+        int right = _link.Visible ? _link.Left - this.Px(8) : Width - inset;
+        int textWidth = Math.Max(0, right - inset);
+
+        TextDraw.Draw(g, _title, Theme.GetFont(ThemeFont.CardTitle, this),
+            new Rectangle(inset, this.Px(16), textWidth, this.Px(26)), Theme.TextPrimary);
+        TextDraw.Draw(g, _subtitle, Theme.GetFont(ThemeFont.Small, this),
+            new Rectangle(inset, this.Px(42), textWidth, this.Px(18)), Theme.TextSecondary);
+    }
+
+    protected override void OnDpiChangedAfterParent(EventArgs e)
+    {
+        base.OnDpiChangedAfterParent(e);
+        PerformLayout();
+        Invalidate();
+    }
+}

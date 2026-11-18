@@ -1,0 +1,36 @@
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Build outputs
+**/bin/
+**/obj/
+
+# User-specific settings
+*.rsuser
+
+# Logs
+*.log
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# OS-generated files
+.DS_Store
+Thumbs.db
+
+# Visual Studio and .NET
+.vscode/
+TestResults/
+artifacts/
+*.cache
+*.pdb
+
+# User Secrets
+secrets.json

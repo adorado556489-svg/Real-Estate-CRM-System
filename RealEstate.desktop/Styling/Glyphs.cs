@@ -1,0 +1,25 @@
+namespace RealEstate.desktop.Styling;
+
+/// <summary>
+/// Icon code points shared by Segoe Fluent Icons and Segoe MDL2 Assets.
+/// </summary>
+internal static class Glyphs
+{
+    public const string Dashboard = "\uE80A";
+    public const string Properties = "\uE80F";
+    public const string Leads = "\uE716";
+    public const string Appointments = "\uE787";
+    public const string Agents = "\uE77B";
+    public const string Sales = "\uE8EC";
+    public const string Commissions = "\uE8C7";
+    public const string Reports = "\uE8A5";
+    public const string Settings = "\uE713";
+
+    public const string Search = "\uE721";
+    public const string Notifications = "\uEA8F";
+    public const string ChevronDown = "\uE70D";
+    public const string Add = "\uE710";
+    public const string More = "\uE712";
+    public const string Listing = "\uE8EC";
+    public const string Opportunity = "\uE7C1";
+}
