@@ -1,13 +1,14 @@
 ﻿using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using RealEstate.domain.entities;
+using RealEstate.infrastructure.identity;
 using System;
 using System.Collections.Generic;
 using System.Text;
 
 namespace RealEstate.infrastructure.data
 {
-    public class MasterCRMdbContext : IdentityDbContext
+    public class MasterCRMdbContext : IdentityDbContext<ApplicationUser>
     {
         public DbSet<Company> Companies => Set<Company>();
 
@@ -72,6 +73,23 @@ namespace RealEstate.infrastructure.data
                 .HasMaxLength(200)
                 .IsRequired();
 
+                // Nullable in this initial migration until existing hosted records are populated,
+                // after which IsRequired() (NOT NULL) will be enforced.
+                entity.Property(x => x.ServerName)
+                .HasMaxLength(200)
+                .IsRequired(false);
+
+                entity.Property(x => x.DatabaseName)
+                .HasMaxLength(200)
+                .IsRequired(false);
+
+                entity.Property(x => x.CredentialKey)
+                .HasMaxLength(200)
+                .IsRequired();
+
+                entity.HasIndex(x => x.CredentialKey)
+                .IsUnique();
+
                 entity.HasOne<Company>()
                 .WithMany()
                 .HasForeignKey(x => x.CompanyId)
@@ -79,6 +97,33 @@ namespace RealEstate.infrastructure.data
 
 
 
+            });
+
+
+            builder.Entity<ApplicationUser>(entity =>
+            {
+                entity.Property(x => x.FirstName)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.LastName)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.IsActive)
+                    .HasDefaultValue(true)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.CreatedAt)
+                    .HasDefaultValueSql("SYSUTCDATETIME()");
+
+                entity.HasOne(x => x.Company)
+                    .WithMany()
+                    .HasForeignKey(x => x.CompanyId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                entity.HasIndex(x => x.CompanyId);
             });
 
         }

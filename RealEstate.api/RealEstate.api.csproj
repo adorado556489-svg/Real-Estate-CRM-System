@@ -9,6 +9,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.14" />
+
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.13" />
 
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.14" />
@@ -24,5 +26,18 @@
   <ItemGroup>
     <ProjectReference Include="..\RealEstate.infrastructure\RealEstate.infrastructure.csproj" />
   </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="RealEstate.UnitTests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <SignOutputFile Include="RealEstate.api.exe" />
+    <SignOutputFile Include="RealEstate.api.dll" />
+    <SignOutputFile Include="RealEstate.infrastructure.dll" />
+    <SignOutputFile Include="RealEstate.domain.dll" />
+  </ItemGroup>
+
+  <Import Project="..\build\LocalCodeSigning.targets" />
 
 </Project>

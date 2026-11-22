@@ -38,24 +38,24 @@ partial class MainForm
         sidebar.Dock = DockStyle.Left;
         sidebar.Location = new Point(0, 0);
         sidebar.Name = "sidebar";
-        sidebar.Size = new Size(248, 800);
+        sidebar.Size = new Size(268, 800);
         sidebar.TabIndex = 0;
         // 
         // header
         // 
         header.Dock = DockStyle.Top;
-        header.Location = new Point(248, 0);
+        header.Location = new Point(268, 0);
         header.Name = "header";
-        header.Size = new Size(1032, 64);
+        header.Size = new Size(1012, 64);
         header.TabIndex = 1;
         // 
         // contentHost
         // 
         contentHost.BackColor = Color.FromArgb(250, 248, 244);
         contentHost.Dock = DockStyle.Fill;
-        contentHost.Location = new Point(248, 64);
+        contentHost.Location = new Point(268, 64);
         contentHost.Name = "contentHost";
-        contentHost.Size = new Size(1032, 736);
+        contentHost.Size = new Size(1012, 736);
         contentHost.TabIndex = 2;
         // 
         // MainForm
@@ -70,7 +70,7 @@ partial class MainForm
         MinimumSize = new Size(1024, 640);
         Name = "MainForm";
         StartPosition = FormStartPosition.CenterScreen;
-        Text = "Real Estate CRM System";
+        Text = "Real Estate CRM";
         ResumeLayout(false);
     }
 

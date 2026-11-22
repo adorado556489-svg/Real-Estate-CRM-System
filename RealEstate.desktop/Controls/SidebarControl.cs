@@ -15,6 +15,8 @@ public sealed class SidebarControl : UserControl
     private readonly List<(string Text, Rectangle Bounds)> _sectionHeaders = [];
     private readonly ToolTip _toolTip = new();
     private bool _collapsed;
+    private AppPage? _activePage;
+    private string _footerText = AppInfo.ApplicationName;
     private int _bottomDividerY = -1;
     private int _footerTop = -1;
 
@@ -28,18 +30,16 @@ public sealed class SidebarControl : UserControl
         AccessibleRole = AccessibleRole.Grouping;
         AccessibleName = "Main navigation";
 
-        int tabIndex = 0;
-        foreach (var page in PageCatalog.All)
-        {
-            var button = new NavButton { Page = page, TabIndex = tabIndex++ };
-            button.Click += (_, _) => NavigationRequested?.Invoke(this, page.Page);
-            _buttons.Add(button);
-            Controls.Add(button);
-        }
+        BuildButtons(PageCatalog.All);
     }
 
     /// <summary>Raised when the user activates a navigation item.</summary>
     public event EventHandler<AppPage>? NavigationRequested;
+
+    [Browsable(false)]
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public IReadOnlyList<AppPage> VisiblePages =>
+        _buttons.Where(b => b.Page is not null).Select(b => b.Page!.Page).ToArray();
 
     /// <summary>Icon-only mode for narrow windows.</summary>
     [Browsable(false)]
@@ -60,11 +60,61 @@ public sealed class SidebarControl : UserControl
         }
     }
 
+    /// <summary>Rebuilds navigation items strictly for the authenticated user's role.</summary>
+    public void ConfigureForRole(string? role)
+    {
+        BuildButtons(PageCatalog.GetForRole(role));
+        if (_activePage.HasValue)
+        {
+            SetActive(_activePage.Value);
+        }
+
+        PerformLayout();
+        Invalidate();
+    }
+
+    /// <summary>Sets the muted footer status line shown when the sidebar is expanded.</summary>
+    public void SetSessionFooter(string text)
+    {
+        _footerText = string.IsNullOrWhiteSpace(text) ? AppInfo.ApplicationName : text;
+        Invalidate();
+    }
+
     public void SetActive(AppPage page)
     {
+        _activePage = page;
         foreach (var button in _buttons)
         {
             button.Active = button.Page?.Page == page;
+        }
+    }
+
+    private void BuildButtons(IReadOnlyList<PageInfo> pages)
+    {
+        SuspendLayout();
+        try
+        {
+            foreach (var existing in _buttons)
+            {
+                _toolTip.SetToolTip(existing, null);
+                Controls.Remove(existing);
+                existing.Dispose();
+            }
+
+            _buttons.Clear();
+
+            int tabIndex = 0;
+            foreach (var page in pages)
+            {
+                var button = new NavButton { Page = page, TabIndex = tabIndex++ };
+                button.Click += (_, _) => NavigationRequested?.Invoke(this, page.Page);
+                _buttons.Add(button);
+                Controls.Add(button);
+            }
+        }
+        finally
+        {
+            ResumeLayout(false);
         }
     }
 
@@ -73,7 +123,7 @@ public sealed class SidebarControl : UserControl
         base.OnLayout(e);
 
         _sectionHeaders.Clear();
-        int inset = this.Px(_collapsed ? 10 : 16);
+        int inset = this.Px(_collapsed ? 10 : 12);
         int width = Math.Max(0, Width - inset * 2);
         int itemHeight = this.Px(40);
         int step = this.Px(42);
@@ -92,7 +142,7 @@ public sealed class SidebarControl : UserControl
 
                 section = page.Section;
                 _sectionHeaders.Add((Theme.Track(section.ToUpperInvariant()),
-                    new Rectangle(inset + this.Px(14), y, Math.Max(0, width - this.Px(14)), this.Px(22))));
+                    new Rectangle(inset + this.Px(10), y, Math.Max(0, width - this.Px(10)), this.Px(22))));
                 y += this.Px(26);
             }
 
@@ -128,14 +178,14 @@ public sealed class SidebarControl : UserControl
 
         // Brand
         int markSize = this.Px(32);
-        int markLeft = _collapsed ? (Width - markSize) / 2 : this.Px(24);
+        int markLeft = _collapsed ? (Width - markSize) / 2 : this.Px(18);
         var mark = new Rectangle(markLeft, this.Px(26), markSize, markSize);
         Shapes.FillRounded(g, mark, this.PxF(Theme.Radius.Control), Theme.Accent);
         TextDraw.Draw(g, Glyphs.Properties, Theme.GetFont(ThemeFont.IconSmall, this), mark, Theme.White, TextDraw.CenterMiddle);
 
         if (!_collapsed)
         {
-            int brandLeft = this.Px(68);
+            int brandLeft = this.Px(62);
             int brandWidth = Math.Max(0, Width - brandLeft - this.Px(12));
             TextDraw.Draw(g, AppInfo.BrandName, Theme.GetFont(ThemeFont.TableSemibold, this),
                 new Rectangle(brandLeft, this.Px(24), brandWidth, this.Px(20)), Theme.TextPrimary);
@@ -168,7 +218,7 @@ public sealed class SidebarControl : UserControl
 
         if (!_collapsed && _footerTop > 0)
         {
-            TextDraw.Draw(g, "Sample data  ·  Preview build", Theme.GetFont(ThemeFont.Small, this),
+            TextDraw.Draw(g, _footerText, Theme.GetFont(ThemeFont.Small, this),
                 new Rectangle(this.Px(30), _footerTop + this.Px(12), Math.Max(0, Width - this.Px(48)), this.Px(20)),
                 Theme.TextSecondary);
         }

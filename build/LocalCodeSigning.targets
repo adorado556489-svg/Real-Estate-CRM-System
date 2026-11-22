@@ -1,0 +1,51 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <EnableLocalCodeSigning Condition="'$(EnableLocalCodeSigning)' == ''">false</EnableLocalCodeSigning>
+    <CodeSigningCertificateThumbprint Condition="'$(CodeSigningCertificateThumbprint)' == ''">$(REALESTATE_CODESIGN_THUMBPRINT)</CodeSigningCertificateThumbprint>
+    <LocalCodeSigningScript>$(MSBuildThisFileDirectory)Sign-BuildOutput.ps1</LocalCodeSigningScript>
+  </PropertyGroup>
+
+  <!-- Sign compiled intermediate assembly and apphost before CopyFilesToOutputDirectory
+       when local signing is explicitly enabled (EnableLocalCodeSigning=true).
+       Skipped completely during normal builds when EnableLocalCodeSigning=false. -->
+  <Target Name="SignIntermediateBuildOutput"
+          AfterTargets="Compile"
+          BeforeTargets="CopyFilesToOutputDirectory"
+          Condition="'$(EnableLocalCodeSigning)' == 'true' and '$(TargetFileName)' != ''">
+    <PropertyGroup>
+      <_EffectiveSigningThumbprint>$([System.String]::Copy('$(CodeSigningCertificateThumbprint)').Trim())</_EffectiveSigningThumbprint>
+    </PropertyGroup>
+
+    <Error Condition="'$(OS)' != 'Windows_NT'"
+           Text="Local code signing is enabled (EnableLocalCodeSigning=true), which is supported only on Windows using the CurrentUser\My certificate store." />
+    <Error Condition="'$(_EffectiveSigningThumbprint)' == ''"
+           Text="Local code signing is enabled (EnableLocalCodeSigning=true), but no certificate thumbprint was supplied. Pass -p:CodeSigningCertificateThumbprint=&lt;thumbprint&gt; or set the REALESTATE_CODESIGN_THUMBPRINT environment variable." />
+
+    <ItemGroup>
+      <_IntermediateSignOutputFile Remove="@(_IntermediateSignOutputFile)" />
+      <_IntermediateSignOutputFile Include="$(TargetFileName)" Condition="Exists('$(IntermediateOutputPath)$(TargetFileName)')" />
+      <_IntermediateSignOutputFile Include="apphost.exe" Condition="Exists('$(IntermediateOutputPath)apphost.exe')" />
+    </ItemGroup>
+
+    <Exec Condition="'@(_IntermediateSignOutputFile)' != ''"
+          Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(LocalCodeSigningScript)&quot; -TargetDir &quot;$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)').TrimEnd('\').TrimEnd('/'))&quot; -Files &quot;@(_IntermediateSignOutputFile, ';')&quot; -Thumbprint &quot;$(_EffectiveSigningThumbprint)&quot;" />
+  </Target>
+
+  <!-- Final post-build verification and signing of explicit application-owned outputs in TargetDir
+       when local signing is explicitly enabled (EnableLocalCodeSigning=true).
+       Third-party dependencies are never re-signed; already-signed files are verified without modification. -->
+  <Target Name="SignBuildOutput"
+          AfterTargets="Build"
+          Condition="'$(EnableLocalCodeSigning)' == 'true' and '@(SignOutputFile)' != ''">
+    <PropertyGroup>
+      <_EffectiveSigningThumbprint>$([System.String]::Copy('$(CodeSigningCertificateThumbprint)').Trim())</_EffectiveSigningThumbprint>
+    </PropertyGroup>
+
+    <Error Condition="'$(OS)' != 'Windows_NT'"
+           Text="Local code signing is enabled (EnableLocalCodeSigning=true), which is supported only on Windows using the CurrentUser\My certificate store." />
+    <Error Condition="'$(_EffectiveSigningThumbprint)' == ''"
+           Text="Local code signing is enabled (EnableLocalCodeSigning=true), but no certificate thumbprint was supplied. Pass -p:CodeSigningCertificateThumbprint=&lt;thumbprint&gt; or set the REALESTATE_CODESIGN_THUMBPRINT environment variable." />
+
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(LocalCodeSigningScript)&quot; -TargetDir &quot;$([MSBuild]::NormalizeDirectory('$(TargetDir)').TrimEnd('\').TrimEnd('/'))&quot; -Files &quot;@(SignOutputFile, ';')&quot; -Thumbprint &quot;$(_EffectiveSigningThumbprint)&quot;" />
+  </Target>
+</Project>

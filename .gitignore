@@ -34,3 +34,8 @@ artifacts/
 
 # User Secrets
 secrets.json
+
+# Certificate private keys and archives
+*.pfx
+*.p12
+*.key

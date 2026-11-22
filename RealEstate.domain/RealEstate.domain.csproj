@@ -6,4 +6,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <SignOutputFile Include="RealEstate.domain.dll" />
+  </ItemGroup>
+
+  <Import Project="..\build\LocalCodeSigning.targets" />
+
 </Project>

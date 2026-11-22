@@ -45,6 +45,17 @@ public sealed class AppointmentRow : InteractiveControl
         Invalidate();
     }
 
+    /// <summary>Binds an upcoming appointment using a preformatted detail line.</summary>
+    public void BindDetail(DateTime start, string client, string detail, bool emphasize)
+    {
+        _start = start;
+        _client = client ?? string.Empty;
+        _detail = detail ?? string.Empty;
+        _emphasize = emphasize;
+        AccessibleName = $"{_client}, {_detail}, {Formatters.LongDay(start)} at {Formatters.Time(start)}";
+        Invalidate();
+    }
+
     protected override void OnPaint(PaintEventArgs e)
     {
         var g = e.Graphics;

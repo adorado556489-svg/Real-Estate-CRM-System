@@ -1,0 +1,2249 @@
+using System.Data;
+using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using RealEstate.api.Auth;
+using RealEstate.domain.entities;
+using RealEstate.infrastructure.data;
+using RealEstate.infrastructure.identity;
+using RealEstate.infrastructure.services.tenancy;
+
+namespace RealEstate.api.Endpoints;
+
+// Authorization & Ownership Rules:
+// - Every request requires CompanyMember authorization and route companyId matching the authenticated user's company_id claim.
+// - Agent users:
+//   * Can view (GET list, GET by ID) and manage (POST create, PUT update, PATCH submit/accept/reject/withdraw/expire/archive)
+//     offers ONLY when the parent SalesOpportunity.AssignedAgentUserId equals the authenticated Agent's user ID
+//     (403 Forbidden otherwise).
+// - Admin users:
+//   * Have READ-ONLY oversight across all company offers (GET list and GET by ID return 200 OK).
+//   * Receive 403 Forbidden on POST, PUT, and all PATCH offer endpoints (cannot create, update, submit,
+//     accept, reject, withdraw, expire, or archive offers).
+public static class OfferEndpoints
+{
+    private const int MaxSerializableRetries = 3;
+    private const int SqlDeadlockErrorNumber = 1205;
+
+    private static readonly AsyncLocal<Dictionary<string, string>?> ActiveDeserializationErrors = new();
+
+    // Client-supplied fields for creating a Draft offer under a SalesOpportunity.
+    // Server-controlled fields (OfferId, SalesOpportunityId, Status, SubmittedAt, RespondedAt,
+    // DecisionNotes, WithdrawnAt, WithdrawalReason, IsActive, CreatedAt, UpdatedAt) are excluded.
+    public sealed class CreateOfferRequest : IJsonOnDeserializing, IJsonOnDeserialized
+    {
+        public decimal? OfferAmount { get; set; }
+
+        public string? FinancingType { get; set; }
+
+        [JsonConverter(typeof(ProposedClosingDateConverter))]
+        public DateOnly? ProposedClosingDate { get; set; }
+
+        [JsonConverter(typeof(ExpirationDateConverter))]
+        public DateOnly? ExpirationDate { get; set; }
+
+        public string? TermsAndConditions { get; set; }
+
+        [JsonIgnore]
+        internal Dictionary<string, string>? DeserializationErrors { get; private set; }
+
+        void IJsonOnDeserializing.OnDeserializing() =>
+            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        void IJsonOnDeserialized.OnDeserialized()
+        {
+            DeserializationErrors = ActiveDeserializationErrors.Value;
+            ActiveDeserializationErrors.Value = null;
+        }
+    }
+
+    // Client-editable fields for updating an existing Draft offer.
+    // Status, lifecycle timestamps, decision/withdrawal metadata, IsActive, and CreatedAt are excluded.
+    public sealed class UpdateOfferRequest : IJsonOnDeserializing, IJsonOnDeserialized
+    {
+        public decimal? OfferAmount { get; set; }
+
+        public string? FinancingType { get; set; }
+
+        [JsonConverter(typeof(ProposedClosingDateConverter))]
+        public DateOnly? ProposedClosingDate { get; set; }
+
+        [JsonConverter(typeof(ExpirationDateConverter))]
+        public DateOnly? ExpirationDate { get; set; }
+
+        public string? TermsAndConditions { get; set; }
+
+        [JsonIgnore]
+        internal Dictionary<string, string>? DeserializationErrors { get; private set; }
+
+        void IJsonOnDeserializing.OnDeserializing() =>
+            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        void IJsonOnDeserialized.OnDeserialized()
+        {
+            DeserializationErrors = ActiveDeserializationErrors.Value;
+            ActiveDeserializationErrors.Value = null;
+        }
+    }
+
+    public sealed class AcceptOfferRequest
+    {
+        public string? DecisionNotes { get; set; }
+
+        public string? OutcomeNotes { get; set; }
+    }
+
+    public sealed class RejectOfferRequest
+    {
+        public string? DecisionNotes { get; set; }
+    }
+
+    public sealed class WithdrawOfferRequest
+    {
+        public string? WithdrawalReason { get; set; }
+    }
+
+    public sealed class ExpireOfferRequest
+    {
+        public string? DecisionNotes { get; set; }
+    }
+
+    public sealed class OfferResponse
+    {
+        public required int OfferId { get; init; }
+        public required int SalesOpportunityId { get; init; }
+        public required decimal OfferAmount { get; init; }
+        public required string Status { get; init; }
+        public string? FinancingType { get; init; }
+        public DateOnly? ProposedClosingDate { get; init; }
+        public DateOnly? ExpirationDate { get; init; }
+        public string? TermsAndConditions { get; init; }
+        public DateTime? SubmittedAt { get; init; }
+        public DateTime? RespondedAt { get; init; }
+        public string? DecisionNotes { get; init; }
+        public DateTime? WithdrawnAt { get; init; }
+        public string? WithdrawalReason { get; init; }
+        public required bool IsActive { get; init; }
+        public required DateTime CreatedAt { get; init; }
+        public DateTime? UpdatedAt { get; init; }
+    }
+
+    private sealed class ValidatedOfferInput
+    {
+        public required decimal OfferAmount { get; init; }
+        public string? FinancingType { get; init; }
+        public DateOnly? ProposedClosingDate { get; init; }
+        public DateOnly? ExpirationDate { get; init; }
+        public string? TermsAndConditions { get; init; }
+    }
+
+    private abstract class StrictIsoDateOnlyConverter(string fieldName) : JsonConverter<DateOnly?>
+    {
+        public override DateOnly? Read(
+            ref Utf8JsonReader reader,
+            Type typeToConvert,
+            JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Null)
+            {
+                return null;
+            }
+
+            if (reader.TokenType != JsonTokenType.String)
+            {
+                RecordError($"{fieldName} must be an ISO 8601 calendar date string in 'yyyy-MM-dd' format.");
+                reader.Skip();
+                return null;
+            }
+
+            var raw = reader.GetString()?.Trim();
+            if (string.IsNullOrEmpty(raw))
+            {
+                return null;
+            }
+
+            if (!DateOnly.TryParseExact(
+                    raw,
+                    "yyyy-MM-dd",
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var parsed))
+            {
+                RecordError($"{fieldName} must be a valid calendar date in 'yyyy-MM-dd' format.");
+                return null;
+            }
+
+            return parsed;
+        }
+
+        public override void Write(
+            Utf8JsonWriter writer,
+            DateOnly? value,
+            JsonSerializerOptions options)
+        {
+            if (value.HasValue)
+            {
+                writer.WriteStringValue(value.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                writer.WriteNullValue();
+            }
+        }
+
+        private void RecordError(string message)
+        {
+            var errors = ActiveDeserializationErrors.Value;
+            if (errors is not null)
+            {
+                errors[fieldName] = message;
+            }
+        }
+    }
+
+    private sealed class ProposedClosingDateConverter()
+        : StrictIsoDateOnlyConverter(nameof(CreateOfferRequest.ProposedClosingDate));
+
+    private sealed class ExpirationDateConverter()
+        : StrictIsoDateOnlyConverter(nameof(CreateOfferRequest.ExpirationDate));
+
+    public static IEndpointRouteBuilder MapOfferEndpoints(this IEndpointRouteBuilder app)
+    {
+        var offers = app.MapGroup(
+                "/companies/{companyId:int}/databases/{companyDatabaseId:int}/sales-opportunities/{opportunityId:int}/offers")
+            .RequireAuthorization(AuthPolicies.CompanyMember)
+            .RequireCompanyRouteMatch();
+
+        // 1. Create a new offer in Draft status (Agent only; parent SalesOpportunity must belong to authenticated Agent; Serializable transaction)
+        offers.MapPost("/", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            CreateOfferRequest request,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAgentAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            var agentError = await ValidateAgentEligibilityAsync(
+                masterDb, companyId, currentUser.UserId!, cancellationToken);
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId and opportunityId must be positive integers."
+                });
+            }
+
+            if (request is null)
+            {
+                return Results.BadRequest(new { message = "Request body is required." });
+            }
+
+            var (input, errors) = ValidateOfferInput(
+                request.OfferAmount,
+                request.FinancingType,
+                request.ProposedClosingDate,
+                request.ExpirationDate,
+                request.TermsAndConditions,
+                request.DeserializationErrors);
+
+            if (errors.Count > 0)
+            {
+                return Results.BadRequest(new { message = "Validation failed.", errors });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .AsNoTracking()
+                        .Where(so => so.SalesOpportunityId == opportunityId)
+                        .Select(so => new
+                        {
+                            so.SalesOpportunityId,
+                            so.LeadId,
+                            so.PropertyId,
+                            so.AssignedAgentUserId,
+                            so.Stage,
+                            so.IsActive
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (opportunity is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Sales opportunity with ID {opportunityId} does not exist."
+                        });
+                    }
+
+                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Forbidden("Forbidden: you can only create an offer on sales opportunities assigned to you.");
+                    }
+
+                    if (!opportunity.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot create an offer because sales opportunity {opportunityId} is archived."
+                        });
+                    }
+
+                    if (!IsOpenOpportunityStage(opportunity.Stage))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot create an offer while sales opportunity {opportunityId} is in '{opportunity.Stage}' stage."
+                        });
+                    }
+
+                    var contextError = await ValidateLeadAndPropertyForOfferAsync(
+                        db,
+                        opportunity.LeadId,
+                        opportunity.PropertyId,
+                        excludeOpportunityId: opportunityId,
+                        checkCompetingWonOpportunity: true,
+                        actionVerb: "create an offer",
+                        ct);
+
+                    if (contextError is not null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return contextError;
+                    }
+
+                    var now = DateTime.UtcNow;
+                    var offer = new Offer
+                    {
+                        SalesOpportunityId = opportunityId,
+                        OfferAmount = input!.OfferAmount,
+                        Status = OfferStatuses.Draft,
+                        FinancingType = input.FinancingType,
+                        ProposedClosingDate = input.ProposedClosingDate,
+                        ExpirationDate = input.ExpirationDate,
+                        TermsAndConditions = input.TermsAndConditions,
+                        SubmittedAt = null,
+                        RespondedAt = null,
+                        DecisionNotes = null,
+                        WithdrawnAt = null,
+                        WithdrawalReason = null,
+                        IsActive = true,
+                        CreatedAt = now,
+                        UpdatedAt = null
+                    };
+
+                    db.Offers.Add(offer);
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer);
+                    var location =
+                        $"/companies/{companyId}/databases/{companyDatabaseId}/sales-opportunities/{opportunityId}/offers/{offer.OfferId}";
+
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Created(location, response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 2. List offers for a specific sales opportunity (Admin: read-only all; Agent: own parent opportunity only)
+        offers.MapGet("/", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            string? status,
+            bool? isActive,
+            IAuthenticatedUserAccessor currentUser,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId and opportunityId must be positive integers."
+                });
+            }
+
+            string? matchedStatus = null;
+            if (!string.IsNullOrWhiteSpace(status))
+            {
+                matchedStatus = MatchOfferStatus(status);
+                if (matchedStatus is null)
+                {
+                    return Results.BadRequest(new
+                    {
+                        message = "Validation failed.",
+                        errors = new Dictionary<string, string>
+                        {
+                            ["status"] = $"status must be one of: {string.Join(", ", OfferStatuses.All)}."
+                        }
+                    });
+                }
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            var opportunity = await db.SalesOpportunities
+                .AsNoTracking()
+                .Where(so => so.SalesOpportunityId == opportunityId)
+                .Select(so => new
+                {
+                    so.SalesOpportunityId,
+                    so.AssignedAgentUserId
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (opportunity is null)
+            {
+                return Results.NotFound(new
+                {
+                    message = $"Sales opportunity with ID {opportunityId} does not exist."
+                });
+            }
+
+            if (currentUser.IsAgent &&
+                !string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+            {
+                return Forbidden("Forbidden: you can only view offers for sales opportunities assigned to you.");
+            }
+
+            var effectiveIsActive = isActive ?? true;
+            var query = db.Offers
+                .AsNoTracking()
+                .Where(o => o.SalesOpportunityId == opportunityId && o.IsActive == effectiveIsActive);
+
+            if (matchedStatus is not null)
+            {
+                query = query.Where(o => o.Status == matchedStatus);
+            }
+
+            var offerList = await query
+                .OrderByDescending(o => o.CreatedAt)
+                .ThenByDescending(o => o.OfferId)
+                .ToListAsync(cancellationToken);
+
+            return Results.Ok(offerList.Select(ToResponse));
+        });
+
+        // 3. Get offer details by ID (Admin: read-only all; Agent: own parent opportunity only)
+        offers.MapGet("/{offerId:int}", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            IAuthenticatedUserAccessor currentUser,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            var opportunity = await db.SalesOpportunities
+                .AsNoTracking()
+                .Where(so => so.SalesOpportunityId == opportunityId)
+                .Select(so => new
+                {
+                    so.SalesOpportunityId,
+                    so.AssignedAgentUserId
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (opportunity is null)
+            {
+                return Results.NotFound(new
+                {
+                    message = $"Sales opportunity with ID {opportunityId} does not exist."
+                });
+            }
+
+            if (currentUser.IsAgent &&
+                !string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+            {
+                return Forbidden("Forbidden: you can only view offers for sales opportunities assigned to you.");
+            }
+
+            var offer = await db.Offers
+                .AsNoTracking()
+                .FirstOrDefaultAsync(
+                    o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                    cancellationToken);
+
+            if (offer is null)
+            {
+                return Results.NotFound(new
+                {
+                    message = $"Offer with ID {offerId} does not exist for sales opportunity {opportunityId}."
+                });
+            }
+
+            return Results.Ok(ToResponse(offer));
+        });
+
+        // 4. Update editable fields of a Draft offer only (Agent only; own parent opportunity only; Serializable transaction)
+        offers.MapPut("/{offerId:int}", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            UpdateOfferRequest request,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAgentAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            var agentError = await ValidateAgentEligibilityAsync(
+                masterDb, companyId, currentUser.UserId!, cancellationToken);
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            if (request is null)
+            {
+                return Results.BadRequest(new { message = "Request body is required." });
+            }
+
+            var (input, errors) = ValidateOfferInput(
+                request.OfferAmount,
+                request.FinancingType,
+                request.ProposedClosingDate,
+                request.ExpirationDate,
+                request.TermsAndConditions,
+                request.DeserializationErrors);
+
+            if (errors.Count > 0)
+            {
+                return Results.BadRequest(new { message = "Validation failed.", errors });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .AsNoTracking()
+                        .Where(so => so.SalesOpportunityId == opportunityId)
+                        .Select(so => new
+                        {
+                            so.SalesOpportunityId,
+                            so.LeadId,
+                            so.PropertyId,
+                            so.IsActive,
+                            so.Stage,
+                            so.AssignedAgentUserId
+                        })
+                        .FirstOrDefaultAsync(ct);
+
+                    if (opportunity is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Sales opportunity with ID {opportunityId} does not exist."
+                        });
+                    }
+
+                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Forbidden("Forbidden: you can only update offers for sales opportunities assigned to you.");
+                    }
+
+                    if (!opportunity.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot update offer {offerId} because sales opportunity {opportunityId} is archived."
+                        });
+                    }
+
+                    if (!IsOpenOpportunityStage(opportunity.Stage))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot update offer {offerId} while sales opportunity {opportunityId} is in '{opportunity.Stage}' stage."
+                        });
+                    }
+
+                    var offer = await db.Offers
+                        .FirstOrDefaultAsync(
+                            o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                            ct);
+
+                    if (offer is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Offer with ID {offerId} does not exist for sales opportunity {opportunityId}."
+                        });
+                    }
+
+                    if (!offer.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} is archived and cannot be edited."
+                        });
+                    }
+
+                    if (!string.Equals(offer.Status, OfferStatuses.Draft, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} has status '{offer.Status}' and cannot be edited. Only '{OfferStatuses.Draft}' offers can be updated."
+                        });
+                    }
+
+                    var contextError = await ValidateLeadAndPropertyForOfferAsync(
+                        db,
+                        opportunity.LeadId,
+                        opportunity.PropertyId,
+                        excludeOpportunityId: opportunityId,
+                        checkCompetingWonOpportunity: false,
+                        actionVerb: $"update offer {offerId}",
+                        ct);
+
+                    if (contextError is not null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return contextError;
+                    }
+
+                    offer.OfferAmount = input!.OfferAmount;
+                    offer.FinancingType = input.FinancingType;
+                    offer.ProposedClosingDate = input.ProposedClosingDate;
+                    offer.ExpirationDate = input.ExpirationDate;
+                    offer.TermsAndConditions = input.TermsAndConditions;
+                    offer.UpdatedAt = DateTime.UtcNow;
+
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 5. Submit a Draft offer (Agent only; own parent opportunity only; Draft -> Submitted; enforces single active Submitted offer per opportunity)
+        offers.MapPatch("/{offerId:int}/submit", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAgentAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            var agentError = await ValidateAgentEligibilityAsync(
+                masterDb, companyId, currentUser.UserId!, cancellationToken);
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                    if (opportunity is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Sales opportunity with ID {opportunityId} does not exist."
+                        });
+                    }
+
+                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Forbidden("Forbidden: you can only submit offers for sales opportunities assigned to you.");
+                    }
+
+                    var offer = await db.Offers
+                        .FirstOrDefaultAsync(
+                            o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                            ct);
+
+                    if (offer is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Offer with ID {offerId} does not exist for sales opportunity {opportunityId}."
+                        });
+                    }
+
+                    if (!offer.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} is archived and cannot be submitted."
+                        });
+                    }
+
+                    if (!string.Equals(offer.Status, OfferStatuses.Draft, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot submit offer {offerId} from status '{offer.Status}'. Offer must be in '{OfferStatuses.Draft}' status."
+                        });
+                    }
+
+                    if (!opportunity.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot submit offer {offerId} because sales opportunity {opportunityId} is archived."
+                        });
+                    }
+
+                    if (!IsOpenOpportunityStage(opportunity.Stage))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot submit offer {offerId} while sales opportunity {opportunityId} is in '{opportunity.Stage}' stage."
+                        });
+                    }
+
+                    var contextError = await ValidateLeadAndPropertyForOfferAsync(
+                        db,
+                        opportunity.LeadId,
+                        opportunity.PropertyId,
+                        excludeOpportunityId: opportunityId,
+                        checkCompetingWonOpportunity: true,
+                        actionVerb: "submit an offer",
+                        ct);
+
+                    if (contextError is not null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return contextError;
+                    }
+
+                    var todayUtc = DateOnly.FromDateTime(DateTime.UtcNow);
+                    if (offer.ExpirationDate.HasValue && offer.ExpirationDate.Value < todayUtc)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.BadRequest(new
+                        {
+                            message = "Validation failed.",
+                            errors = new Dictionary<string, string>
+                            {
+                                ["ExpirationDate"] =
+                                    $"ExpirationDate ({offer.ExpirationDate.Value:yyyy-MM-dd}) cannot be earlier than the current UTC date ({todayUtc:yyyy-MM-dd}) when submitting an offer."
+                            }
+                        });
+                    }
+
+                    if (offer.ExpirationDate.HasValue &&
+                        offer.ProposedClosingDate.HasValue &&
+                        offer.ProposedClosingDate.Value < offer.ExpirationDate.Value)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.BadRequest(new
+                        {
+                            message = "Validation failed.",
+                            errors = new Dictionary<string, string>
+                            {
+                                ["ProposedClosingDate"] = "ProposedClosingDate must be on or after ExpirationDate."
+                            }
+                        });
+                    }
+
+                    var activeSubmittedExists = await db.Offers
+                        .AsNoTracking()
+                        .AnyAsync(
+                            o => o.SalesOpportunityId == opportunityId
+                              && o.OfferId != offerId
+                              && o.IsActive
+                              && o.Status == OfferStatuses.Submitted,
+                            ct);
+
+                    if (activeSubmittedExists)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Sales opportunity {opportunityId} already has an active '{OfferStatuses.Submitted}' offer. Resolve or withdraw the existing submitted offer before submitting another."
+                        });
+                    }
+
+                    var now = DateTime.UtcNow;
+                    offer.Status = OfferStatuses.Submitted;
+                    offer.SubmittedAt = now;
+                    offer.UpdatedAt = now;
+
+                    // Advance parent opportunity to Negotiation if currently in another open stage.
+                    if (!string.Equals(opportunity.Stage, SalesOpportunityStages.Negotiation, StringComparison.OrdinalIgnoreCase))
+                    {
+                        opportunity.Stage = SalesOpportunityStages.Negotiation;
+                        opportunity.StageChangedAt = now;
+                        opportunity.UpdatedAt = now;
+                    }
+
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 6. Accept a Submitted offer AND atomically transition parent SalesOpportunity to Won (Agent only; own parent opportunity only; Serializable transaction)
+        offers.MapPatch("/{offerId:int}/accept", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] AcceptOfferRequest? request,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAgentAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            var agentError = await ValidateAgentEligibilityAsync(
+                masterDb, companyId, currentUser.UserId!, cancellationToken);
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            var validationErrors = new Dictionary<string, string>();
+            var decisionNotes = TrimOrNull(request?.DecisionNotes);
+            var outcomeNotes = TrimOrNull(request?.OutcomeNotes);
+
+            if (decisionNotes is not null && decisionNotes.Length > 1000)
+            {
+                validationErrors["DecisionNotes"] = "DecisionNotes cannot exceed 1000 characters.";
+            }
+
+            if (outcomeNotes is not null && outcomeNotes.Length > 1000)
+            {
+                validationErrors["OutcomeNotes"] = "OutcomeNotes cannot exceed 1000 characters.";
+            }
+
+            if (validationErrors.Count > 0)
+            {
+                return Results.BadRequest(new { message = "Validation failed.", errors = validationErrors });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                    if (opportunity is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Sales opportunity with ID {opportunityId} does not exist."
+                        });
+                    }
+
+                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Forbidden("Forbidden: you can only accept offers for sales opportunities assigned to you.");
+                    }
+
+                    var offer = await db.Offers
+                        .FirstOrDefaultAsync(
+                            o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                            ct);
+
+                    if (offer is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Offer with ID {offerId} does not exist for sales opportunity {opportunityId}."
+                        });
+                    }
+
+                    if (!offer.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} is archived and cannot be accepted."
+                        });
+                    }
+
+                    if (!string.Equals(offer.Status, OfferStatuses.Submitted, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot accept offer {offerId} from status '{offer.Status}'. Only '{OfferStatuses.Submitted}' offers can be accepted."
+                        });
+                    }
+
+                    var todayUtc = DateOnly.FromDateTime(DateTime.UtcNow);
+                    if (offer.ExpirationDate.HasValue && offer.ExpirationDate.Value < todayUtc)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot accept offer {offerId} because its ExpirationDate ({offer.ExpirationDate.Value:yyyy-MM-dd}) has passed."
+                        });
+                    }
+
+                    if (!opportunity.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot accept offer {offerId} because sales opportunity {opportunityId} is archived."
+                        });
+                    }
+
+                    if (!IsOpenOpportunityStage(opportunity.Stage))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot accept offer {offerId} while sales opportunity {opportunityId} is in '{opportunity.Stage}' stage."
+                        });
+                    }
+
+                    var contextError = await ValidateLeadAndPropertyForOfferAsync(
+                        db,
+                        opportunity.LeadId,
+                        opportunity.PropertyId,
+                        excludeOpportunityId: opportunityId,
+                        checkCompetingWonOpportunity: true,
+                        actionVerb: $"accept offer {offerId}",
+                        ct);
+
+                    if (contextError is not null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return contextError;
+                    }
+
+                    var anotherAcceptedOnOpportunity = await db.Offers
+                        .AsNoTracking()
+                        .AnyAsync(
+                            o => o.SalesOpportunityId == opportunityId
+                              && o.OfferId != offerId
+                              && o.IsActive
+                              && o.Status == OfferStatuses.Accepted,
+                            ct);
+
+                    if (anotherAcceptedOnOpportunity)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Sales opportunity {opportunityId} already has an '{OfferStatuses.Accepted}' offer."
+                        });
+                    }
+
+                    var now = DateTime.UtcNow;
+
+                    // 1-3. Mark target offer Accepted
+                    offer.Status = OfferStatuses.Accepted;
+                    offer.RespondedAt = now;
+                    offer.DecisionNotes = decisionNotes;
+                    offer.UpdatedAt = now;
+
+                    // 4. Withdraw any remaining Draft offers on the same opportunity
+                    var remainingDrafts = await db.Offers
+                        .Where(o => o.SalesOpportunityId == opportunityId
+                                 && o.OfferId != offerId
+                                 && o.IsActive
+                                 && o.Status == OfferStatuses.Draft)
+                        .ToListAsync(ct);
+
+                    foreach (var draft in remainingDrafts)
+                    {
+                        draft.Status = OfferStatuses.Withdrawn;
+                        draft.WithdrawnAt = now;
+                        draft.WithdrawalReason = "Superseded by accepted offer";
+                        draft.UpdatedAt = now;
+                    }
+
+                    // 5-10. Transition parent SalesOpportunity to Won (Property.ListingStatus and Lead.Status are untouched)
+                    opportunity.Stage = SalesOpportunityStages.Won;
+                    opportunity.StageChangedAt = now;
+                    opportunity.ClosedAt = now;
+                    opportunity.ClosedAmount = offer.OfferAmount;
+                    opportunity.LossReason = null;
+                    opportunity.OutcomeNotes = outcomeNotes;
+                    opportunity.UpdatedAt = now;
+
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 7. Reject a Submitted offer (Agent only; own parent opportunity only; Submitted -> Rejected; parent opportunity remains open)
+        offers.MapPatch("/{offerId:int}/reject", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            RejectOfferRequest request,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAgentAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            var agentError = await ValidateAgentEligibilityAsync(
+                masterDb, companyId, currentUser.UserId!, cancellationToken);
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            if (request is null)
+            {
+                return Results.BadRequest(new { message = "Request body is required." });
+            }
+
+            var decisionNotes = TrimOrNull(request.DecisionNotes);
+            if (decisionNotes is null)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Validation failed.",
+                    errors = new Dictionary<string, string>
+                    {
+                        ["DecisionNotes"] = "DecisionNotes is required when rejecting an offer."
+                    }
+                });
+            }
+
+            if (decisionNotes.Length > 1000)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Validation failed.",
+                    errors = new Dictionary<string, string>
+                    {
+                        ["DecisionNotes"] = "DecisionNotes cannot exceed 1000 characters."
+                    }
+                });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                    if (opportunity is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Sales opportunity with ID {opportunityId} does not exist."
+                        });
+                    }
+
+                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Forbidden("Forbidden: you can only reject offers for sales opportunities assigned to you.");
+                    }
+
+                    if (!opportunity.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot reject offer {offerId} because sales opportunity {opportunityId} is archived."
+                        });
+                    }
+
+                    if (!IsOpenOpportunityStage(opportunity.Stage))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot reject offer {offerId} while sales opportunity {opportunityId} is in '{opportunity.Stage}' stage."
+                        });
+                    }
+
+                    var offer = await db.Offers
+                        .FirstOrDefaultAsync(
+                            o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                            ct);
+
+                    if (offer is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Offer with ID {offerId} does not exist for sales opportunity {opportunityId}."
+                        });
+                    }
+
+                    if (!offer.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} is archived and cannot be rejected."
+                        });
+                    }
+
+                    if (!string.Equals(offer.Status, OfferStatuses.Submitted, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot reject offer {offerId} from status '{offer.Status}'. Only '{OfferStatuses.Submitted}' offers can be rejected."
+                        });
+                    }
+
+                    var now = DateTime.UtcNow;
+                    offer.Status = OfferStatuses.Rejected;
+                    offer.RespondedAt = now;
+                    offer.DecisionNotes = decisionNotes;
+                    offer.UpdatedAt = now;
+
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 8. Withdraw a Draft or Submitted offer (Agent only; own parent opportunity only; Draft | Submitted -> Withdrawn)
+        offers.MapPatch("/{offerId:int}/withdraw", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            WithdrawOfferRequest request,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAgentAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            var agentError = await ValidateAgentEligibilityAsync(
+                masterDb, companyId, currentUser.UserId!, cancellationToken);
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            if (request is null)
+            {
+                return Results.BadRequest(new { message = "Request body is required." });
+            }
+
+            var withdrawalReason = TrimOrNull(request.WithdrawalReason);
+            if (withdrawalReason is null)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Validation failed.",
+                    errors = new Dictionary<string, string>
+                    {
+                        ["WithdrawalReason"] = "WithdrawalReason is required when withdrawing an offer."
+                    }
+                });
+            }
+
+            if (withdrawalReason.Length > 500)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Validation failed.",
+                    errors = new Dictionary<string, string>
+                    {
+                        ["WithdrawalReason"] = "WithdrawalReason cannot exceed 500 characters."
+                    }
+                });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                    if (opportunity is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Sales opportunity with ID {opportunityId} does not exist."
+                        });
+                    }
+
+                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Forbidden("Forbidden: you can only withdraw offers for sales opportunities assigned to you.");
+                    }
+
+                    if (!opportunity.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot withdraw offer {offerId} because sales opportunity {opportunityId} is archived."
+                        });
+                    }
+
+                    if (!IsOpenOpportunityStage(opportunity.Stage))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot withdraw offer {offerId} while sales opportunity {opportunityId} is in '{opportunity.Stage}' stage."
+                        });
+                    }
+
+                    var offer = await db.Offers
+                        .FirstOrDefaultAsync(
+                            o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                            ct);
+
+                    if (offer is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Offer with ID {offerId} does not exist for sales opportunity {opportunityId}."
+                        });
+                    }
+
+                    if (!offer.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} is archived and cannot be withdrawn."
+                        });
+                    }
+
+                    var canWithdraw =
+                        string.Equals(offer.Status, OfferStatuses.Draft, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(offer.Status, OfferStatuses.Submitted, StringComparison.OrdinalIgnoreCase);
+
+                    if (!canWithdraw)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot withdraw offer {offerId} from status '{offer.Status}'. Allowed source statuses: {OfferStatuses.Draft}, {OfferStatuses.Submitted}."
+                        });
+                    }
+
+                    var now = DateTime.UtcNow;
+                    offer.Status = OfferStatuses.Withdrawn;
+                    offer.WithdrawnAt = now;
+                    offer.WithdrawalReason = withdrawalReason;
+                    offer.UpdatedAt = now;
+
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 9. Mark a Submitted offer Expired (Agent only; own parent opportunity only; Submitted -> Expired)
+        offers.MapPatch("/{offerId:int}/expire", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ExpireOfferRequest? request,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAgentAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            var agentError = await ValidateAgentEligibilityAsync(
+                masterDb, companyId, currentUser.UserId!, cancellationToken);
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            var decisionNotes = TrimOrNull(request?.DecisionNotes);
+            if (decisionNotes is not null && decisionNotes.Length > 1000)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "Validation failed.",
+                    errors = new Dictionary<string, string>
+                    {
+                        ["DecisionNotes"] = "DecisionNotes cannot exceed 1000 characters."
+                    }
+                });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                    if (opportunity is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Sales opportunity with ID {opportunityId} does not exist."
+                        });
+                    }
+
+                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Forbidden("Forbidden: you can only expire offers for sales opportunities assigned to you.");
+                    }
+
+                    if (!opportunity.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot expire offer {offerId} because sales opportunity {opportunityId} is archived."
+                        });
+                    }
+
+                    if (!IsOpenOpportunityStage(opportunity.Stage))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot expire offer {offerId} while sales opportunity {opportunityId} is in '{opportunity.Stage}' stage."
+                        });
+                    }
+
+                    var offer = await db.Offers
+                        .FirstOrDefaultAsync(
+                            o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                            ct);
+
+                    if (offer is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Offer with ID {offerId} does not exist for sales opportunity {opportunityId}."
+                        });
+                    }
+
+                    if (!offer.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} is archived and cannot be marked as expired."
+                        });
+                    }
+
+                    if (!string.Equals(offer.Status, OfferStatuses.Submitted, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot expire offer {offerId} from status '{offer.Status}'. Only '{OfferStatuses.Submitted}' offers can expire."
+                        });
+                    }
+
+                    // An offer remains valid throughout its ExpirationDate and becomes eligible for expiration
+                    // only on the following UTC calendar date (todayUtc > ExpirationDate).
+                    // If ExpirationDate is null (seller response deadline lapsed), manual expiration is allowed.
+                    var todayUtc = DateOnly.FromDateTime(DateTime.UtcNow);
+                    if (offer.ExpirationDate.HasValue && offer.ExpirationDate.Value >= todayUtc)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot expire offer {offerId} because it remains valid through its ExpirationDate ({offer.ExpirationDate.Value:yyyy-MM-dd} UTC) and can only be marked expired starting on the following UTC date. Use the withdraw or reject endpoint instead."
+                        });
+                    }
+
+                    offer.Status = OfferStatuses.Expired;
+                    if (decisionNotes is not null)
+                    {
+                        offer.DecisionNotes = decisionNotes;
+                    }
+                    offer.UpdatedAt = DateTime.UtcNow;
+
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 10. Soft-archive an offer (Agent only; own parent opportunity only; blocked for Submitted or Accepted offers, or when parent opportunity is archived or Won; idempotent if already archived)
+        offers.MapPatch("/{offerId:int}/archive", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAgentAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            var agentError = await ValidateAgentEligibilityAsync(
+                masterDb, companyId, currentUser.UserId!, cancellationToken);
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                    if (opportunity is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Sales opportunity with ID {opportunityId} does not exist."
+                        });
+                    }
+
+                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Forbidden("Forbidden: you can only archive offers for sales opportunities assigned to you.");
+                    }
+
+                    var offer = await db.Offers
+                        .FirstOrDefaultAsync(
+                            o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                            ct);
+
+                    if (offer is null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.NotFound(new
+                        {
+                            message = $"Offer with ID {offerId} does not exist for sales opportunity {opportunityId}."
+                        });
+                    }
+
+                    if (!offer.IsActive)
+                    {
+                        var alreadyArchivedResponse = ToResponse(offer);
+                        await transaction.RollbackAsync(ct);
+                        return Results.Ok(alreadyArchivedResponse);
+                    }
+
+                    if (!opportunity.IsActive)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot archive offer {offerId} because sales opportunity {opportunityId} is archived."
+                        });
+                    }
+
+                    if (string.Equals(opportunity.Stage, SalesOpportunityStages.Won, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Cannot archive offer {offerId} because sales opportunity {opportunityId} is in '{SalesOpportunityStages.Won}' stage."
+                        });
+                    }
+
+                    if (string.Equals(offer.Status, OfferStatuses.Accepted, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} has status '{OfferStatuses.Accepted}' and cannot be archived."
+                        });
+                    }
+
+                    if (string.Equals(offer.Status, OfferStatuses.Submitted, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = $"Offer with ID {offerId} has status '{OfferStatuses.Submitted}' and cannot be archived while pending decision. Withdraw, reject, or expire the offer first."
+                        });
+                    }
+
+                    offer.IsActive = false;
+                    offer.UpdatedAt = DateTime.UtcNow;
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        return app;
+    }
+
+    private static IResult? VerifyCompanyMemberAccess(
+        IAuthenticatedUserAccessor currentUser,
+        int routeCompanyId)
+    {
+        if (currentUser is null ||
+            !currentUser.IsAuthenticated ||
+            string.IsNullOrWhiteSpace(currentUser.UserId) ||
+            !currentUser.CompanyId.HasValue ||
+            (!currentUser.IsAdmin && !currentUser.IsAgent))
+        {
+            return Results.Unauthorized();
+        }
+
+        if (currentUser.CompanyId.Value != routeCompanyId)
+        {
+            return Forbidden("Forbidden: you do not have permission to access resources belonging to another company.");
+        }
+
+        return null;
+    }
+
+    private static IResult? VerifyAgentAccess(
+        IAuthenticatedUserAccessor currentUser,
+        int routeCompanyId)
+    {
+        var memberError = VerifyCompanyMemberAccess(currentUser, routeCompanyId);
+        if (memberError is not null)
+        {
+            return memberError;
+        }
+
+        if (!currentUser.IsAgent)
+        {
+            return Forbidden("Forbidden: only Agents can create, update, or transition offers.");
+        }
+
+        return null;
+    }
+
+    private static IResult Forbidden(string message) =>
+        Results.Json(
+            new { message },
+            statusCode: StatusCodes.Status403Forbidden);
+
+    // Validates the linked Lead (active, Buyer, not Closed/Lost), linked Property (active and
+    // Approved/Published without exposing hidden statuses), and optional competing Won SalesOpportunity.
+    private static async Task<IResult?> ValidateLeadAndPropertyForOfferAsync(
+        TenantCRMdbContext db,
+        int leadId,
+        int propertyId,
+        int? excludeOpportunityId,
+        bool checkCompetingWonOpportunity,
+        string actionVerb,
+        CancellationToken cancellationToken)
+    {
+        var lead = await db.Leads
+            .AsNoTracking()
+            .Where(l => l.LeadId == leadId)
+            .Select(l => new
+            {
+                l.LeadId,
+                l.IsActive,
+                l.LeadType,
+                l.Status
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (lead is null || !lead.IsActive)
+        {
+            return Results.NotFound(new
+            {
+                message = $"Lead with ID {leadId} does not exist."
+            });
+        }
+
+        if (!string.Equals(lead.LeadType, LeadTypes.Buyer, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Conflict(new
+            {
+                message = $"Cannot {actionVerb} because Lead {leadId} is not a '{LeadTypes.Buyer}' lead."
+            });
+        }
+
+        if (string.Equals(lead.Status, LeadStatuses.Closed, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(lead.Status, LeadStatuses.Lost, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Conflict(new
+            {
+                message = $"Cannot {actionVerb} because Lead {leadId} has status '{lead.Status}'."
+            });
+        }
+
+        var property = await db.Properties
+            .AsNoTracking()
+            .Where(p => p.PropertyId == propertyId)
+            .Select(p => new
+            {
+                p.PropertyId,
+                p.IsActive,
+                p.ListingStatus
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var isEligibleProperty =
+            property is not null &&
+            property.IsActive &&
+            (string.Equals(property.ListingStatus, PropertyListingStatuses.Approved, StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(property.ListingStatus, PropertyListingStatuses.Published, StringComparison.OrdinalIgnoreCase));
+
+        if (!isEligibleProperty)
+        {
+            return Results.NotFound(new
+            {
+                message = $"Property with ID {propertyId} does not exist or is not available."
+            });
+        }
+
+        if (checkCompetingWonOpportunity)
+        {
+            var propertyAlreadyWon = await db.SalesOpportunities
+                .AsNoTracking()
+                .AnyAsync(
+                    so => so.PropertyId == propertyId
+                       && (!excludeOpportunityId.HasValue || so.SalesOpportunityId != excludeOpportunityId.Value)
+                       && so.IsActive
+                       && so.Stage == SalesOpportunityStages.Won,
+                    cancellationToken);
+
+            if (propertyAlreadyWon)
+            {
+                return Results.Conflict(new
+                {
+                    message = $"Cannot {actionVerb} because Property {propertyId} already has an active '{SalesOpportunityStages.Won}' sales opportunity."
+                });
+            }
+        }
+
+        return null;
+    }
+
+    private static async Task<IResult> ExecuteSerializableAsync(
+        TenantCRMdbContext db,
+        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
+        CancellationToken cancellationToken)
+    {
+        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
+        {
+            try
+            {
+                await using var transaction = await db.Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable,
+                    cancellationToken);
+
+                return await operation(transaction, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
+            {
+                db.ChangeTracker.Clear();
+
+                if (attempt == MaxSerializableRetries)
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "Concurrency conflict: another concurrent transaction modified the same offer, opportunity, or property. Please retry."
+                    });
+                }
+
+                await Task.Delay(25 * attempt, cancellationToken);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                db.ChangeTracker.Clear();
+
+                return Results.Conflict(new
+                {
+                    message = "Concurrency conflict: the offer or sales opportunity was modified concurrently."
+                });
+            }
+            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
+            {
+                db.ChangeTracker.Clear();
+
+                var sqlMessage = (ex.InnerException as SqlException)?.Message ?? string.Empty;
+                if (sqlMessage.Contains("UX_SalesOpportunities_Property_Won", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "Cannot accept the offer because the property already has an active Won sales opportunity."
+                    });
+                }
+
+                if (sqlMessage.Contains("UX_Offers_SalesOpportunity_Submitted", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "This sales opportunity already has an active Submitted offer."
+                    });
+                }
+
+                if (sqlMessage.Contains("UX_Offers_SalesOpportunity_Accepted", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "This sales opportunity already has an active Accepted offer."
+                    });
+                }
+
+                return Results.Conflict(new
+                {
+                    message = "Unable to save the offer update due to a database constraint conflict."
+                });
+            }
+        }
+
+        return Results.Conflict(new
+        {
+            message = "Concurrency conflict: unable to complete the offer operation due to concurrent updates."
+        });
+    }
+
+    private static bool IsTransientSerializationDeadlock(Exception ex) =>
+        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
+        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
+
+    private static bool IsConstraintConflict(DbUpdateException ex) =>
+        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
+
+    // Verifies that the authenticated Agent user exists in MasterCRM,
+    // belongs to companyId, is active, is not currently locked out, and holds the Agent role.
+    private static async Task<IResult?> ValidateAgentEligibilityAsync(
+        MasterCRMdbContext masterDb,
+        int companyId,
+        string agentUserId,
+        CancellationToken cancellationToken)
+    {
+        var normalizedAgentRole = AppRoles.Agent.ToUpperInvariant();
+
+        var user = await masterDb.Users
+            .AsNoTracking()
+            .Where(u => u.Id == agentUserId)
+            .Select(u => new
+            {
+                u.Id,
+                u.CompanyId,
+                u.IsActive,
+                u.LockoutEnabled,
+                u.LockoutEnd,
+                HasAgentRole = masterDb.UserRoles.Any(ur =>
+                    ur.UserId == u.Id &&
+                    masterDb.Roles.Any(r =>
+                        r.Id == ur.RoleId &&
+                        (r.NormalizedName == normalizedAgentRole || r.Name == AppRoles.Agent)))
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (user is null)
+        {
+            return Results.NotFound(new
+            {
+                message = $"Assigned Agent user with ID '{agentUserId}' does not exist."
+            });
+        }
+
+        if (user.CompanyId != companyId)
+        {
+            return Results.BadRequest(new
+            {
+                message = $"Assigned user '{agentUserId}' does not belong to Company {companyId} and is not eligible to manage offers."
+            });
+        }
+
+        if (!user.IsActive)
+        {
+            return Results.BadRequest(new
+            {
+                message = $"Assigned Agent user '{agentUserId}' is inactive and cannot manage offers."
+            });
+        }
+
+        if (user.LockoutEnabled && user.LockoutEnd.HasValue && user.LockoutEnd.Value > DateTimeOffset.UtcNow)
+        {
+            return Results.BadRequest(new
+            {
+                message = $"Assigned Agent user '{agentUserId}' is currently locked out and cannot manage offers."
+            });
+        }
+
+        if (!user.HasAgentRole)
+        {
+            return Results.BadRequest(new
+            {
+                message = $"Assigned user '{agentUserId}' does not have the '{AppRoles.Agent}' role and cannot manage offers."
+            });
+        }
+
+        return null;
+    }
+
+    private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(
+        ITenantDbContextFactory tenantDbContextFactory,
+        int companyId,
+        int companyDatabaseId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tenantDb = await tenantDbContextFactory.CreateDbContextAsync(
+                companyId,
+                companyDatabaseId,
+                cancellationToken);
+
+            return (tenantDb, null);
+        }
+        catch (TenantAuthenticationRequiredException)
+        {
+            return (null, Results.Unauthorized());
+        }
+        catch (TenantAccessForbiddenException)
+        {
+            return (null, Forbidden("Forbidden: you do not have permission to access resources belonging to another company."));
+        }
+        catch (InvalidOperationException ex) when (ex.Message.StartsWith("No active tenant database registration", StringComparison.Ordinal))
+        {
+            return (null, Results.NotFound(new
+            {
+                message = "The requested tenant database registration does not exist or is inactive."
+            }));
+        }
+        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Multiple active tenant database registrations", StringComparison.Ordinal))
+        {
+            return (null, Results.BadRequest(new
+            {
+                message = "Multiple active tenant database registrations exist for this company. Specify an explicit companyDatabaseId."
+            }));
+        }
+        catch (TenantConfigurationException)
+        {
+            return (null, Results.Json(
+                new { message = "Tenant database configuration is incomplete or unavailable." },
+                statusCode: StatusCodes.Status500InternalServerError));
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("is not configured under", StringComparison.Ordinal) ||
+                                                   ex.Message.Contains("is missing on tenant database registration", StringComparison.Ordinal))
+        {
+            return (null, Results.Json(
+                new { message = "Tenant database configuration is incomplete or unavailable." },
+                statusCode: StatusCodes.Status500InternalServerError));
+        }
+        catch (InvalidOperationException)
+        {
+            return (null, Results.BadRequest(new
+            {
+                message = "Unable to resolve the target tenant database request."
+            }));
+        }
+    }
+
+    private static (ValidatedOfferInput? Input, Dictionary<string, string> Errors) ValidateOfferInput(
+        decimal? rawOfferAmount,
+        string? rawFinancingType,
+        DateOnly? rawProposedClosingDate,
+        DateOnly? rawExpirationDate,
+        string? rawTermsAndConditions,
+        Dictionary<string, string>? deserializationErrors)
+    {
+        var errors = new Dictionary<string, string>();
+
+        if (!rawOfferAmount.HasValue)
+        {
+            errors["OfferAmount"] = "OfferAmount is required.";
+        }
+        else if (rawOfferAmount.Value <= 0)
+        {
+            errors["OfferAmount"] = "OfferAmount must be greater than zero.";
+        }
+        else if (rawOfferAmount.Value >= 10_000_000_000_000_000m)
+        {
+            errors["OfferAmount"] = "OfferAmount is too large.";
+        }
+        else if (decimal.Round(rawOfferAmount.Value, 2) != rawOfferAmount.Value)
+        {
+            errors["OfferAmount"] = "OfferAmount cannot have more than 2 decimal places.";
+        }
+
+        var financingType = TrimOrNull(rawFinancingType);
+        if (financingType is not null && financingType.Length > 50)
+        {
+            errors["FinancingType"] = "FinancingType cannot exceed 50 characters.";
+        }
+
+        if (deserializationErrors is not null &&
+            deserializationErrors.TryGetValue(nameof(CreateOfferRequest.ProposedClosingDate), out var closingDateError))
+        {
+            errors["ProposedClosingDate"] = closingDateError;
+        }
+
+        if (deserializationErrors is not null &&
+            deserializationErrors.TryGetValue(nameof(CreateOfferRequest.ExpirationDate), out var expirationDateError))
+        {
+            errors["ExpirationDate"] = expirationDateError;
+        }
+
+        if (!errors.ContainsKey("ProposedClosingDate") &&
+            !errors.ContainsKey("ExpirationDate") &&
+            rawExpirationDate.HasValue &&
+            rawProposedClosingDate.HasValue &&
+            rawProposedClosingDate.Value < rawExpirationDate.Value)
+        {
+            errors["ProposedClosingDate"] = "ProposedClosingDate must be on or after ExpirationDate.";
+        }
+
+        var termsAndConditions = TrimOrNull(rawTermsAndConditions);
+        if (termsAndConditions is not null && termsAndConditions.Length > 2000)
+        {
+            errors["TermsAndConditions"] = "TermsAndConditions cannot exceed 2000 characters.";
+        }
+
+        if (errors.Count > 0)
+        {
+            return (null, errors);
+        }
+
+        return (new ValidatedOfferInput
+        {
+            OfferAmount = rawOfferAmount!.Value,
+            FinancingType = financingType,
+            ProposedClosingDate = rawProposedClosingDate,
+            ExpirationDate = rawExpirationDate,
+            TermsAndConditions = termsAndConditions
+        }, errors);
+    }
+
+    private static bool IsOpenOpportunityStage(string? stage) =>
+        SalesOpportunityStages.Open.Any(s => string.Equals(s, stage, StringComparison.OrdinalIgnoreCase));
+
+    private static string? MatchOfferStatus(string? rawStatus)
+    {
+        var trimmed = rawStatus?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return null;
+        }
+
+        return OfferStatuses.All.FirstOrDefault(s =>
+            string.Equals(s, trimmed, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string? TrimOrNull(string? value)
+    {
+        var trimmed = value?.Trim();
+        return string.IsNullOrEmpty(trimmed) ? null : trimmed;
+    }
+
+    private static DateTime SpecifyUtc(DateTime utcValue) =>
+        DateTime.SpecifyKind(utcValue, DateTimeKind.Utc);
+
+    private static DateTime? SpecifyUtc(DateTime? utcValue) =>
+        utcValue.HasValue ? DateTime.SpecifyKind(utcValue.Value, DateTimeKind.Utc) : null;
+
+    private static OfferResponse ToResponse(Offer offer) => new()
+    {
+        OfferId = offer.OfferId,
+        SalesOpportunityId = offer.SalesOpportunityId,
+        OfferAmount = offer.OfferAmount,
+        Status = offer.Status,
+        FinancingType = offer.FinancingType,
+        ProposedClosingDate = offer.ProposedClosingDate,
+        ExpirationDate = offer.ExpirationDate,
+        TermsAndConditions = offer.TermsAndConditions,
+        SubmittedAt = SpecifyUtc(offer.SubmittedAt),
+        RespondedAt = SpecifyUtc(offer.RespondedAt),
+        DecisionNotes = offer.DecisionNotes,
+        WithdrawnAt = SpecifyUtc(offer.WithdrawnAt),
+        WithdrawalReason = offer.WithdrawalReason,
+        IsActive = offer.IsActive,
+        CreatedAt = SpecifyUtc(offer.CreatedAt),
+        UpdatedAt = SpecifyUtc(offer.UpdatedAt)
+    };
+}

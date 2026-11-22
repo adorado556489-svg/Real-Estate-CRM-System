@@ -9,4 +9,11 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
 
+  <ItemGroup>
+    <SignOutputFile Include="RealEstate.desktop.exe" />
+    <SignOutputFile Include="RealEstate.desktop.dll" />
+  </ItemGroup>
+
+  <Import Project="..\build\LocalCodeSigning.targets" />
+
 </Project>

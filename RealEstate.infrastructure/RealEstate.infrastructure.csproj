@@ -31,4 +31,11 @@
     <ProjectReference Include="..\RealEstate.domain\RealEstate.domain.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <SignOutputFile Include="RealEstate.infrastructure.dll" />
+    <SignOutputFile Include="RealEstate.domain.dll" />
+  </ItemGroup>
+
+  <Import Project="..\build\LocalCodeSigning.targets" />
+
 </Project>

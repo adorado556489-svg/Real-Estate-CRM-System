@@ -83,15 +83,58 @@ internal static class Theme
     private static readonly BadgeColors Green = new(FromHex("#E6F4EA"), FromHex("#1E6B3A"));
     private static readonly BadgeColors Amber = new(FromHex("#FDF1DC"), FromHex("#8A5300"));
     private static readonly BadgeColors Blue = new(FromHex("#E3EEFB"), FromHex("#1F4E8C"));
+    private static readonly BadgeColors Red = new(FromHex("#FCE8E6"), FromHex("#B3261E"));
     private static readonly BadgeColors Muted = new(FromHex("#ECE8E4"), FromHex("#5B534D"));
 
     /// <summary>
-    /// Badge colours for property statuses (Available, Under Offer, Reserved, Sold)
-    /// and lead stages (New, Offer, Follow-up, Viewing). Badges always show a text label too.
+    /// Badge colours for property statuses (Published, Approved, Pending Review, Rejected, Draft, Unpublished),
+    /// lead types/statuses (Buyer, Seller, New, Contacted, Qualified, Closed, Lost),
+    /// submission statuses (Pending, Accepted, Rejected),
+    /// follow-up statuses and schedule indicators (Pending, Completed, Cancelled, Overdue, Due Today, Upcoming),
+    /// viewing appointment statuses (Scheduled, Confirmed, Completed, Cancelled, No-Show),
+    /// sales opportunity stages (Prospecting, Qualified, Viewing, Negotiation, On Hold, Won, Lost, Cancelled),
+    /// offer statuses (Draft, Submitted, Accepted, Rejected, Withdrawn, Expired),
+    /// user roles and account status (Admin, Agent, Active, Inactive, Locked Out),
+    /// plus Archived and legacy sample labels. Badges always show a text label too.
     /// </summary>
     public static BadgeColors GetBadgeColors(string label) =>
         label.Trim().ToLowerInvariant() switch
         {
+            "published" => Green,
+            "approved" => Blue,
+            "pending review" or "pendingreview" => Amber,
+            "rejected" => Red,
+            "draft" => Muted,
+            "unpublished" => Muted,
+            "buyer" => Blue,
+            "seller" => Amber,
+            "contacted" => Amber,
+            "qualified" => Green,
+            "closed" => Muted,
+            "lost" => Red,
+            "pending" => Amber,
+            "accepted" => Green,
+            "completed" => Green,
+            "cancelled" => Muted,
+            "overdue" => Red,
+            "due today" => Amber,
+            "upcoming" => Blue,
+            "scheduled" => Amber,
+            "confirmed" => Blue,
+            "noshow" or "no-show" or "no show" => Red,
+            "prospecting" => Blue,
+            "negotiation" => Amber,
+            "onhold" or "on hold" => Muted,
+            "won" => Green,
+            "submitted" => Blue,
+            "withdrawn" => Muted,
+            "expired" => Red,
+            "archived" => Muted,
+            "admin" => Amber,
+            "agent" => Blue,
+            "active" => Green,
+            "inactive" => Muted,
+            "locked" or "locked out" => Red,
             "available" => Green,
             "under offer" => Amber,
             "reserved" => Blue,
@@ -122,7 +165,7 @@ internal static class Theme
 
     public static class Metrics
     {
-        public const int SidebarExpanded = 248;
+        public const int SidebarExpanded = 268;
         public const int SidebarCollapsed = 64;
         public const int SidebarCollapseBelow = 1100;
         public const int HeaderHeight = 64;

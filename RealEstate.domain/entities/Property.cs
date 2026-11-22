@@ -1,6 +1,5 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Text;
 
 namespace RealEstate.domain.entities
 {
@@ -18,8 +17,54 @@ namespace RealEstate.domain.entities
 
         public decimal Price { get; set; }
 
+        public string? Description { get; set; }
+
+        // References AspNetUsers.Id in MasterCRM (no cross-database FK).
+        public string? AssignedAgentUserId { get; set; }
+
+        public string ListingStatus { get; set; } = PropertyListingStatuses.Draft;
+
+        public DateTime? SubmittedForReviewAt { get; set; }
+
+        // References AspNetUsers.Id in MasterCRM (Admin who reviewed the listing).
+        public string? ReviewedByUserId { get; set; }
+
+        public DateTime? ReviewedAt { get; set; }
+
+        public string? ReviewNotes { get; set; }
+
+        public string? RejectionReason { get; set; }
+
+        public DateTime? PublishedAt { get; set; }
+
         public bool IsActive { get; set; } = true;
 
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
+        public DateTime? UpdatedAt { get; set; }
+
+        public ICollection<ViewingAppointment> ViewingAppointments { get; set; } = new List<ViewingAppointment>();
+
+        public ICollection<SalesOpportunity> SalesOpportunities { get; set; } = new List<SalesOpportunity>();
+    }
+
+    public static class PropertyListingStatuses
+    {
+        public const string Draft = "Draft";
+        public const string PendingReview = "PendingReview";
+        public const string Approved = "Approved";
+        public const string Rejected = "Rejected";
+        public const string Published = "Published";
+        public const string Unpublished = "Unpublished";
+
+        public static readonly string[] All =
+        {
+            Draft,
+            PendingReview,
+            Approved,
+            Rejected,
+            Published,
+            Unpublished
+        };
     }
 }

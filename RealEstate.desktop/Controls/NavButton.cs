@@ -127,23 +127,23 @@ public sealed class NavButton : InteractiveControl
             return;
         }
 
-        TextDraw.Draw(g, _page.Glyph, iconFont, new Rectangle(this.Px(14), 0, this.Px(24), Height), iconColor, TextDraw.CenterMiddle);
+        TextDraw.Draw(g, _page.Glyph, iconFont, new Rectangle(this.Px(10), 0, this.Px(24), Height), iconColor, TextDraw.CenterMiddle);
 
-        int right = Width - this.Px(10);
+        int right = Width - this.Px(8);
         if (_page.BadgeCount > 0)
         {
             string count = _page.BadgeCount.ToString(CultureInfo.InvariantCulture);
             var badgeFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
             var size = TextDraw.Measure(g, count, badgeFont);
             int badgeHeight = this.Px(20);
-            int badgeWidth = Math.Max(this.Px(26), size.Width + this.Px(14));
+            int badgeWidth = Math.Max(this.Px(24), size.Width + this.Px(12));
             var badge = new Rectangle(right - badgeWidth, (Height - badgeHeight) / 2, badgeWidth, badgeHeight);
             Shapes.FillRounded(g, badge, radius, _active ? Theme.White : Theme.AvatarBack);
             TextDraw.Draw(g, count, badgeFont, badge, Theme.TextPrimary, TextDraw.CenterMiddle);
-            right = badge.Left - this.Px(8);
+            right = badge.Left - this.Px(6);
         }
 
-        int textLeft = this.Px(50);
+        int textLeft = this.Px(42);
         TextDraw.Draw(g, _page.Title, Theme.GetFont(_active ? ThemeFont.NavActive : ThemeFont.Nav, this),
             new Rectangle(textLeft, 0, Math.Max(0, right - textLeft), Height), Theme.TextPrimary);
     }

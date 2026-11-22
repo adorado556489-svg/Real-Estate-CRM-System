@@ -16,6 +16,9 @@ public sealed class HeaderControl : UserControl
         DisplayName = AppInfo.UserDisplayName,
         Role = AppInfo.UserRole,
     };
+    private readonly ContextMenuStrip _profileMenu = new();
+    private readonly ToolStripMenuItem _menuAccountItem = new() { Enabled = false };
+    private readonly ToolStripMenuItem _menuSignOutItem = new("Sign Out");
 
     private int _separatorX = -1;
 
@@ -29,13 +32,44 @@ public sealed class HeaderControl : UserControl
         AccessibleRole = AccessibleRole.ToolBar;
         AccessibleName = "Top bar";
 
+        _menuSignOutItem.Click += (_, _) => SignOutRequested?.Invoke(this, EventArgs.Empty);
+        _profileMenu.Items.Add(_menuAccountItem);
+        _profileMenu.Items.Add(new ToolStripSeparator());
+        _profileMenu.Items.Add(_menuSignOutItem);
+
+        _profile.Click += (_, _) =>
+            _profileMenu.Show(_profile, new Point(0, _profile.Height));
+
         Controls.Add(_search);
         Controls.Add(_notifications);
         Controls.Add(_profile);
     }
 
+    /// <summary>Raised when the user selects Sign Out from the profile menu.</summary>
+    public event EventHandler? SignOutRequested;
+
+    /// <summary>Updates the header badge with the active signed-in user's name and role.</summary>
+    public void SetUser(string displayName, string role)
+    {
+        _profile.DisplayName = displayName;
+        _profile.Role = role;
+        _menuAccountItem.Text = string.IsNullOrWhiteSpace(role)
+            ? displayName
+            : $"{displayName} ({role})";
+    }
+
     /// <summary>Moves keyboard focus to the search field (Ctrl+K).</summary>
     public void FocusSearch() => _search.FocusInput();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _profileMenu.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
 
     protected override void OnLayout(LayoutEventArgs e)
     {

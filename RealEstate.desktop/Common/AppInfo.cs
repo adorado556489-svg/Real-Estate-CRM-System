@@ -5,7 +5,7 @@ namespace RealEstate.desktop.Common;
 /// </summary>
 internal static class AppInfo
 {
-    public const string ApplicationName = "Real Estate CRM System";
+    public const string ApplicationName = "Real Estate CRM";
 
     public const string BrandName = "REAL ESTATE CRM";
 
