@@ -10,6 +10,8 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using RealEstate.api.Auth;
 using RealEstate.api.Endpoints;
+using RealEstate.api.Seeding;
+using RealEstate.api.Services;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
 using RealEstate.infrastructure.services.tenancy;
@@ -51,8 +53,13 @@ builder.Services.AddScoped<IAuthenticatedUserAccessor, HttpContextAuthenticatedU
 builder.Services.AddSingleton<IJwtTokenService, JwtTokenService>();
 
 // Tenant Resolution Services (all TenantCRM contexts are created per-request via ITenantDbContextFactory)
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<ITenantDatabaseResolver, TenantDatabaseResolver>();
 builder.Services.AddScoped<ITenantDbContextFactory, TenantDbContextFactory>();
+builder.Services.AddScoped<IAuditLogRecorder, AuditLogRecorder>();
+builder.Services.AddScoped<IRecordCodeGenerator, RecordCodeGenerator>();
+builder.Services.AddScoped<RealisticTenantSeederService>();
+builder.Services.AddScoped<RetentionCohortSeederService>();
 
 // JWT Bearer Authentication & Live MasterCRM Security Stamp / Account Validation
 builder.Services
@@ -186,6 +193,30 @@ if (CompanyBootstrapCli.IsBootstrapInvocation(args))
     return;
 }
 
+// Controlled offline Development tenant data seeder ("--seed-dev-tenant"):
+// Executes before Kestrel starts and exits immediately without binding any HTTP endpoints.
+if (DevTenantDataSeederCli.IsSeedInvocation(args))
+{
+    Environment.ExitCode = await DevTenantDataSeederCli.RunAsync(args, app.Services, app.Environment);
+    return;
+}
+
+// Controlled offline Development realistic CRM data seeder ("--seed-realistic-crm"):
+// Executes before Kestrel starts and exits immediately without binding any HTTP endpoints.
+if (RealisticTenantSeederCli.IsSeedInvocation(args))
+{
+    Environment.ExitCode = await RealisticTenantSeederCli.RunAsync(args, app.Services, app.Environment);
+    return;
+}
+
+// Controlled offline Development retention cohort CRM seeder ("--seed-retention-cohort"):
+// Executes before Kestrel starts and exits immediately without binding any HTTP endpoints.
+if (RetentionCohortSeederCli.IsSeedInvocation(args))
+{
+    Environment.ExitCode = await RetentionCohortSeederCli.RunAsync(args, app.Services, app.Environment);
+    return;
+}
+
 if (!EF.IsDesignTime)
 {
     await IdentityRoleSeeder.SeedRolesAsync(app.Services);
@@ -233,10 +264,12 @@ app.Use(async (context, next) =>
 // Configure the HTTP request pipeline (Routing -> RateLimiter -> Authentication -> Authorization).
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
+    app.MapOpenApi().AllowAnonymous();
 }
-
-app.UseHttpsRedirection();
+else
+{
+    app.UseHttpsRedirection();
+}
 app.UseRouting();
 app.UseRateLimiter();
 app.UseAuthentication();
@@ -249,6 +282,8 @@ app.MapUserEndpoints();
 // TenantCRM Business Endpoints
 app.MapPropertyEndpoints();
 app.MapLeadEndpoints();
+app.MapCustomerEndpoints();
+app.MapCustomerPaymentEndpoints();
 app.MapBuyerInquiryEndpoints();
 app.MapPropertySubmissionEndpoints();
 app.MapCustomerInteractionEndpoints();
@@ -257,6 +292,10 @@ app.MapViewingAppointmentEndpoints();
 app.MapSalesOpportunityEndpoints();
 app.MapOfferEndpoints();
 app.MapDashboardEndpoints();
+app.MapReportEndpoints();
+app.MapCommissionEndpoints();
+app.MapArchivedRecordsEndpoints();
+app.MapAuditLogEndpoints();
 
 // Authenticated tenant connectivity check required by RealEstate.desktop SettingsView (returns sanitized status only)
 app.MapGet("/test-tenant-connection/{companyId:int}/{companyDatabaseId:int}", async (

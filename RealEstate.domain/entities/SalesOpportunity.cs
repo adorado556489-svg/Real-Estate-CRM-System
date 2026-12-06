@@ -54,6 +54,8 @@ namespace RealEstate.domain.entities
         public DateTime? UpdatedAt { get; set; }
 
         public ICollection<Offer> Offers { get; set; } = new List<Offer>();
+
+        public ICollection<CustomerPayment> Payments { get; set; } = new List<CustomerPayment>();
     }
 
     public static class SalesOpportunityStages

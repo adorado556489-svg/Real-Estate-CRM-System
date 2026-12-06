@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -61,6 +62,7 @@ public static class PropertySubmissionEndpoints
     public sealed class PropertySubmissionResponse
     {
         public required int PropertySubmissionId { get; init; }
+        public required string SubmissionCode { get; init; }
         public required int LeadId { get; init; }
         public required string PropertyName { get; init; }
         public required string PropertyType { get; init; }
@@ -99,6 +101,8 @@ public static class PropertySubmissionEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IRecordCodeGenerator recordCodeGenerator,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -166,8 +170,15 @@ public static class PropertySubmissionEndpoints
                     return leadError;
                 }
 
+                var submissionCode = await recordCodeGenerator.GenerateNextCodeAsync(
+                    db,
+                    currentUser.CompanyId!.Value,
+                    RecordCodePrefixes.PropertySubmission,
+                    ct);
+
                 var submission = new PropertySubmission
                 {
+                    SubmissionCode = submissionCode,
                     LeadId = leadId,
                     PropertyName = input!.PropertyName,
                     PropertyType = input.PropertyType,
@@ -181,6 +192,31 @@ public static class PropertySubmissionEndpoints
 
                 db.PropertySubmissions.Add(submission);
                 await db.SaveChangesAsync(ct);
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.PropertySubmissionCreated,
+                        AuditEntityTypes.PropertySubmission,
+                        submission.PropertySubmissionId.ToString(),
+                        $"{submission.SubmissionCode} — {submission.PropertyName} (Lead #{leadId})",
+                        $"Created property submission '{submission.SubmissionCode}' ({submission.PropertyName}) for Lead #{leadId}.",
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["SubmissionCode"] = submission.SubmissionCode,
+                            ["LeadId"] = submission.LeadId,
+                            ["PropertyName"] = submission.PropertyName,
+                            ["PropertyType"] = submission.PropertyType,
+                            ["Address"] = submission.Address,
+                            ["AskingPrice"] = submission.AskingPrice,
+                            ["Description"] = submission.Description,
+                            ["Status"] = submission.Status,
+                            ["SubmittedAt"] = submission.SubmittedAt,
+                        }),
+                    ct);
+                await db.SaveChangesAsync(ct);
+
                 await transaction.CommitAsync(ct);
 
                 return Results.Created(
@@ -306,6 +342,7 @@ public static class PropertySubmissionEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -405,6 +442,16 @@ public static class PropertySubmissionEndpoints
                     });
                 }
 
+                var oldSnapshot = new Dictionary<string, object?>
+                {
+                    ["PropertyName"] = submission.PropertyName,
+                    ["PropertyType"] = submission.PropertyType,
+                    ["Address"] = submission.Address,
+                    ["AskingPrice"] = submission.AskingPrice,
+                    ["Description"] = submission.Description,
+                    ["SubmittedAt"] = submission.SubmittedAt,
+                };
+
                 // PropertySubmissionId, LeadId, and CreatedAt remain server-controlled; status remains Pending.
                 submission.PropertyName = input.PropertyName;
                 submission.PropertyType = input.PropertyType;
@@ -413,6 +460,27 @@ public static class PropertySubmissionEndpoints
                 submission.Description = input.Description;
                 submission.Status = PropertySubmissionStatuses.Pending;
                 submission.SubmittedAt = input.SubmittedAt;
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.PropertySubmissionUpdated,
+                        AuditEntityTypes.PropertySubmission,
+                        submission.PropertySubmissionId.ToString(),
+                        $"{submission.SubmissionCode} — {submission.PropertyName} (Lead #{leadId})",
+                        $"Updated property submission '{submission.SubmissionCode}' ({submission.PropertyName}) for Lead #{leadId}.",
+                        OldValues: oldSnapshot,
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["PropertyName"] = submission.PropertyName,
+                            ["PropertyType"] = submission.PropertyType,
+                            ["Address"] = submission.Address,
+                            ["AskingPrice"] = submission.AskingPrice,
+                            ["Description"] = submission.Description,
+                            ["SubmittedAt"] = submission.SubmittedAt,
+                        }),
+                    ct);
 
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
@@ -431,6 +499,7 @@ public static class PropertySubmissionEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -524,7 +593,20 @@ public static class PropertySubmissionEndpoints
                     return Results.Ok(ToResponse(submission));
                 }
 
+                var oldStatus = submission.Status;
                 submission.Status = matchedStatus;
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.PropertySubmissionStatusChanged,
+                        AuditEntityTypes.PropertySubmission,
+                        submission.PropertySubmissionId.ToString(),
+                        $"{submission.SubmissionCode} — {submission.PropertyName} (Lead #{leadId})",
+                        $"Changed property submission '{submission.SubmissionCode}' status from '{oldStatus}' to '{matchedStatus}'.",
+                        OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                        NewValues: new Dictionary<string, object?> { ["Status"] = matchedStatus }),
+                    ct);
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
 
@@ -541,6 +623,7 @@ public static class PropertySubmissionEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -610,7 +693,29 @@ public static class PropertySubmissionEndpoints
                     });
                 }
 
+                var oldSnapshot = new Dictionary<string, object?>
+                {
+                    ["SubmissionCode"] = submission.SubmissionCode,
+                    ["LeadId"] = submission.LeadId,
+                    ["PropertyName"] = submission.PropertyName,
+                    ["PropertyType"] = submission.PropertyType,
+                    ["Address"] = submission.Address,
+                    ["AskingPrice"] = submission.AskingPrice,
+                    ["Status"] = submission.Status,
+                };
+
                 db.PropertySubmissions.Remove(submission);
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.PropertySubmissionDeleted,
+                        AuditEntityTypes.PropertySubmission,
+                        submission.PropertySubmissionId.ToString(),
+                        $"{submission.SubmissionCode} — {submission.PropertyName} (Lead #{leadId})",
+                        $"Deleted property submission '{submission.SubmissionCode}' ({submission.PropertyName}) from Lead #{leadId}.",
+                        OldValues: oldSnapshot),
+                    ct);
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
 
@@ -1026,6 +1131,7 @@ public static class PropertySubmissionEndpoints
     private static PropertySubmissionResponse ToResponse(PropertySubmission submission) => new()
     {
         PropertySubmissionId = submission.PropertySubmissionId,
+        SubmissionCode = submission.SubmissionCode,
         LeadId = submission.LeadId,
         PropertyName = submission.PropertyName,
         PropertyType = submission.PropertyType,

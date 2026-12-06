@@ -22,6 +22,30 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\Real Estate CRM System\Common\ActionConfirmationGuard.cs" Link="Desktop\ActionConfirmationGuard.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Common\CsvExportWriter.cs" Link="Desktop\CsvExportWriter.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Common\DashboardFilterState.cs" Link="Desktop\DashboardFilterState.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Common\InputValidation.cs" Link="Desktop\InputValidation.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Common\ReportCsvExporter.cs" Link="Desktop\ReportCsvExporter.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Common\ReportGraphAnalytics.cs" Link="Desktop\ReportGraphAnalytics.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Common\RetentionPeriodHelper.cs" Link="Desktop\RetentionPeriodHelper.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Common\UiAlignmentRules.cs" Link="Desktop\UiAlignmentRules.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Navigation\PageCatalog.cs" Link="Desktop\PageCatalog.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Styling\Glyphs.cs" Link="Desktop\Glyphs.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\AppointmentsController.cs" Link="Desktop\AppointmentsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\CommissionsController.cs" Link="Desktop\CommissionsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\LeadsController.cs" Link="Desktop\LeadsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\PaymentsController.cs" Link="Desktop\PaymentsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\PropertiesController.cs" Link="Desktop\PropertiesController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\SalesController.cs" Link="Desktop\SalesController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Models\AuditLogModels.cs" Link="Desktop\AuditLogModels.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\ApiConnectionSettings.cs" Link="Desktop\ApiConnectionSettings.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\ApiDtos.cs" Link="Desktop\ApiDtos.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\CrmApiClient.cs" Link="Desktop\CrmApiClient.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\UserSession.cs" Link="Desktop\UserSession.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\RealEstate.api\RealEstate.api.csproj" />
     <ProjectReference Include="..\..\RealEstate.infrastructure\RealEstate.infrastructure.csproj" />
   </ItemGroup>

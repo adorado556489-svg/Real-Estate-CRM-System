@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -56,6 +57,7 @@ public static class BuyerInquiryEndpoints
     public sealed class BuyerInquiryResponse
     {
         public required int BuyerInquiryId { get; init; }
+        public required string InquiryCode { get; init; }
         public required int LeadId { get; init; }
         public int? PropertyId { get; init; }
         public string? PreferredPropertyType { get; init; }
@@ -94,6 +96,8 @@ public static class BuyerInquiryEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IRecordCodeGenerator recordCodeGenerator,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -174,8 +178,15 @@ public static class BuyerInquiryEndpoints
                     }
                 }
 
+                var inquiryCode = await recordCodeGenerator.GenerateNextCodeAsync(
+                    db,
+                    currentUser.CompanyId!.Value,
+                    RecordCodePrefixes.BuyerInquiry,
+                    ct);
+
                 var inquiry = new BuyerInquiry
                 {
+                    InquiryCode = inquiryCode,
                     LeadId = leadId,
                     PropertyId = input.PropertyId,
                     PreferredPropertyType = input.PreferredPropertyType,
@@ -189,6 +200,31 @@ public static class BuyerInquiryEndpoints
 
                 db.BuyerInquiries.Add(inquiry);
                 await db.SaveChangesAsync(ct);
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.BuyerInquiryCreated,
+                        AuditEntityTypes.BuyerInquiry,
+                        inquiry.BuyerInquiryId.ToString(),
+                        $"{inquiry.InquiryCode} (Lead #{leadId})",
+                        $"Created buyer inquiry '{inquiry.InquiryCode}' for Lead #{leadId}.",
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["InquiryCode"] = inquiry.InquiryCode,
+                            ["LeadId"] = inquiry.LeadId,
+                            ["PropertyId"] = inquiry.PropertyId,
+                            ["PreferredPropertyType"] = inquiry.PreferredPropertyType,
+                            ["PreferredLocation"] = inquiry.PreferredLocation,
+                            ["MinBudget"] = inquiry.MinBudget,
+                            ["MaxBudget"] = inquiry.MaxBudget,
+                            ["Message"] = inquiry.Message,
+                            ["InquiryDate"] = inquiry.InquiryDate,
+                        }),
+                    ct);
+                await db.SaveChangesAsync(ct);
+
                 await transaction.CommitAsync(ct);
 
                 return Results.Created(
@@ -314,6 +350,7 @@ public static class BuyerInquiryEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -408,6 +445,17 @@ public static class BuyerInquiryEndpoints
                     }
                 }
 
+                var oldSnapshot = new Dictionary<string, object?>
+                {
+                    ["PropertyId"] = inquiry.PropertyId,
+                    ["PreferredPropertyType"] = inquiry.PreferredPropertyType,
+                    ["PreferredLocation"] = inquiry.PreferredLocation,
+                    ["MinBudget"] = inquiry.MinBudget,
+                    ["MaxBudget"] = inquiry.MaxBudget,
+                    ["Message"] = inquiry.Message,
+                    ["InquiryDate"] = inquiry.InquiryDate,
+                };
+
                 // BuyerInquiryId, LeadId, and CreatedAt remain server-controlled.
                 inquiry.PropertyId = input.PropertyId;
                 inquiry.PreferredPropertyType = input.PreferredPropertyType;
@@ -416,6 +464,28 @@ public static class BuyerInquiryEndpoints
                 inquiry.MaxBudget = input.MaxBudget;
                 inquiry.Message = input.Message;
                 inquiry.InquiryDate = input.InquiryDate;
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.BuyerInquiryUpdated,
+                        AuditEntityTypes.BuyerInquiry,
+                        inquiry.BuyerInquiryId.ToString(),
+                        $"{inquiry.InquiryCode} (Lead #{leadId})",
+                        $"Updated buyer inquiry '{inquiry.InquiryCode}' for Lead #{leadId}.",
+                        OldValues: oldSnapshot,
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["PropertyId"] = inquiry.PropertyId,
+                            ["PreferredPropertyType"] = inquiry.PreferredPropertyType,
+                            ["PreferredLocation"] = inquiry.PreferredLocation,
+                            ["MinBudget"] = inquiry.MinBudget,
+                            ["MaxBudget"] = inquiry.MaxBudget,
+                            ["Message"] = inquiry.Message,
+                            ["InquiryDate"] = inquiry.InquiryDate,
+                        }),
+                    ct);
 
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
@@ -433,6 +503,7 @@ public static class BuyerInquiryEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -493,7 +564,31 @@ public static class BuyerInquiryEndpoints
                     });
                 }
 
+                var deletedSnapshot = new Dictionary<string, object?>
+                {
+                    ["InquiryCode"] = inquiry.InquiryCode,
+                    ["LeadId"] = inquiry.LeadId,
+                    ["PropertyId"] = inquiry.PropertyId,
+                    ["PreferredPropertyType"] = inquiry.PreferredPropertyType,
+                    ["PreferredLocation"] = inquiry.PreferredLocation,
+                    ["MinBudget"] = inquiry.MinBudget,
+                    ["MaxBudget"] = inquiry.MaxBudget,
+                    ["Message"] = inquiry.Message,
+                    ["InquiryDate"] = inquiry.InquiryDate,
+                };
+
                 db.BuyerInquiries.Remove(inquiry);
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.BuyerInquiryDeleted,
+                        AuditEntityTypes.BuyerInquiry,
+                        inquiry.BuyerInquiryId.ToString(),
+                        $"{inquiry.InquiryCode} (Lead #{leadId})",
+                        $"Deleted buyer inquiry '{inquiry.InquiryCode}' for Lead #{leadId}.",
+                        OldValues: deletedSnapshot),
+                    ct);
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
 
@@ -937,6 +1032,7 @@ public static class BuyerInquiryEndpoints
     private static BuyerInquiryResponse ToResponse(BuyerInquiry inquiry) => new()
     {
         BuyerInquiryId = inquiry.BuyerInquiryId,
+        InquiryCode = inquiry.InquiryCode,
         LeadId = inquiry.LeadId,
         PropertyId = inquiry.PropertyId,
         PreferredPropertyType = inquiry.PreferredPropertyType,

@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Generic;
 
 namespace RealEstate.domain.entities
 {
     public class Offer
     {
         public int OfferId { get; set; }
+
+        public string OfferCode { get; set; } = string.Empty;
 
         public int SalesOpportunityId { get; set; }
 
@@ -37,6 +40,8 @@ namespace RealEstate.domain.entities
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         public DateTime? UpdatedAt { get; set; }
+
+        public ICollection<CustomerPayment> Payments { get; set; } = new List<CustomerPayment>();
     }
 
     public static class OfferStatuses

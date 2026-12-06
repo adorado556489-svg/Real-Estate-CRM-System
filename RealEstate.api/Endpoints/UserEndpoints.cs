@@ -5,6 +5,9 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
+using RealEstate.domain;
+using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
 
@@ -19,6 +22,8 @@ public static class UserEndpoints
     public sealed class CreateUserRequest
     {
         public string? FirstName { get; set; }
+
+        public string? MiddleName { get; set; }
 
         public string? LastName { get; set; }
 
@@ -36,6 +41,8 @@ public static class UserEndpoints
     public sealed class UpdateUserRequest
     {
         public string? FirstName { get; set; }
+
+        public string? MiddleName { get; set; }
 
         public string? LastName { get; set; }
 
@@ -75,6 +82,8 @@ public static class UserEndpoints
 
         public required string FirstName { get; init; }
 
+        public string? MiddleName { get; init; }
+
         public required string LastName { get; init; }
 
         public string? Role { get; init; }
@@ -98,6 +107,8 @@ public static class UserEndpoints
 
         public required string FirstName { get; init; }
 
+        public string? MiddleName { get; init; }
+
         public required string LastName { get; init; }
 
         public required string FullName { get; init; }
@@ -110,6 +121,7 @@ public static class UserEndpoints
     private sealed class ValidatedCreateUserInput
     {
         public required string FirstName { get; init; }
+        public string? MiddleName { get; init; }
         public required string LastName { get; init; }
         public required string Email { get; init; }
         public string? PhoneNumber { get; init; }
@@ -120,6 +132,7 @@ public static class UserEndpoints
     private sealed class ValidatedUpdateUserInput
     {
         public required string FirstName { get; init; }
+        public string? MiddleName { get; init; }
         public required string LastName { get; init; }
         public required string Email { get; init; }
         public string? PhoneNumber { get; init; }
@@ -134,6 +147,7 @@ public static class UserEndpoints
         public required string Email { get; init; }
         public string? PhoneNumber { get; init; }
         public required string FirstName { get; init; }
+        public string? MiddleName { get; init; }
         public required string LastName { get; init; }
         public required bool IsActive { get; init; }
         public required bool LockoutEnabled { get; init; }
@@ -152,10 +166,12 @@ public static class UserEndpoints
         users.MapPost("/", async (
             int companyId,
             CreateUserRequest request,
+            HttpContext httpContext,
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             UserManager<ApplicationUser> userManager,
             RoleManager<IdentityRole> roleManager,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var authCheck = VerifyAdminCompanyAccess(currentUser, companyId);
@@ -239,6 +255,7 @@ public static class UserEndpoints
                         Email = input.Email,
                         PhoneNumber = input.PhoneNumber,
                         FirstName = input.FirstName,
+                        MiddleName = input.MiddleName,
                         LastName = input.LastName,
                         CompanyId = companyId,
                         IsActive = true,
@@ -276,6 +293,26 @@ public static class UserEndpoints
                     }
 
                     var response = ToResponse(user, input.Role, DateTimeOffset.UtcNow);
+                    await auditRecorder.RecordForMasterUserChangeAsync(
+                        companyId,
+                        AuditLogRecorder.TryReadPreferredDatabaseId(httpContext),
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.UserCreated,
+                            AuditEntityTypes.User,
+                            user.Id,
+                            BuildUserLabel(user),
+                            $"Created user account '{BuildUserLabel(user)}' with role '{input.Role}'.",
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["FullName"] = PersonNameFormatter.FormatFullName(user.FirstName, user.MiddleName, user.LastName),
+                                ["Email"] = user.Email,
+                                ["PhoneNumber"] = user.PhoneNumber,
+                                ["Role"] = input.Role,
+                                ["IsActive"] = user.IsActive,
+                            }),
+                        ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Created($"/companies/{companyId}/users/{user.Id}", response);
@@ -355,6 +392,7 @@ public static class UserEndpoints
             var projectedUsers = await usersQuery
                 .OrderBy(u => u.LastName)
                 .ThenBy(u => u.FirstName)
+                .ThenBy(u => u.MiddleName)
                 .ThenBy(u => u.Id)
                 .Select(u => new UserProjection
                 {
@@ -364,6 +402,7 @@ public static class UserEndpoints
                     Email = u.Email ?? string.Empty,
                     PhoneNumber = u.PhoneNumber,
                     FirstName = u.FirstName,
+                    MiddleName = u.MiddleName,
                     LastName = u.LastName,
                     IsActive = u.IsActive,
                     LockoutEnabled = u.LockoutEnabled,
@@ -440,6 +479,7 @@ public static class UserEndpoints
                     Email = u.Email ?? string.Empty,
                     PhoneNumber = u.PhoneNumber,
                     FirstName = u.FirstName,
+                    MiddleName = u.MiddleName,
                     LastName = u.LastName,
                     IsActive = u.IsActive,
                     LockoutEnabled = u.LockoutEnabled,
@@ -466,10 +506,12 @@ public static class UserEndpoints
             int companyId,
             string userId,
             UpdateUserRequest request,
+            HttpContext httpContext,
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             UserManager<ApplicationUser> userManager,
             RoleManager<IdentityRole> roleManager,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var authCheck = VerifyAdminCompanyAccess(currentUser, companyId);
@@ -575,6 +617,17 @@ public static class UserEndpoints
                         }
                     }
 
+                    var oldRole = ResolveSingleSupportedRoleOrNull(currentRoles) ?? string.Empty;
+                    var oldSnapshot = new Dictionary<string, object?>
+                    {
+                        ["FirstName"] = user.FirstName,
+                        ["MiddleName"] = user.MiddleName,
+                        ["LastName"] = user.LastName,
+                        ["Email"] = user.Email,
+                        ["PhoneNumber"] = user.PhoneNumber,
+                        ["Role"] = oldRole,
+                    };
+
                     // Update email and synchronized username via UserManager without touching PasswordHash, CompanyId, or CreatedAt.
                     if (!string.Equals(user.Email, input.Email, StringComparison.Ordinal))
                     {
@@ -615,6 +668,7 @@ public static class UserEndpoints
                     }
 
                     user.FirstName = input.FirstName;
+                    user.MiddleName = input.MiddleName;
                     user.LastName = input.LastName;
                     user.PhoneNumber = input.PhoneNumber;
 
@@ -675,6 +729,28 @@ public static class UserEndpoints
                     }
 
                     var response = ToResponse(user, input.Role, DateTimeOffset.UtcNow);
+                    await auditRecorder.RecordForMasterUserChangeAsync(
+                        companyId,
+                        AuditLogRecorder.TryReadPreferredDatabaseId(httpContext),
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.UserUpdated,
+                            AuditEntityTypes.User,
+                            user.Id,
+                            BuildUserLabel(user),
+                            $"Updated user account '{BuildUserLabel(user)}'.",
+                            OldValues: oldSnapshot,
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["FirstName"] = user.FirstName,
+                                ["MiddleName"] = user.MiddleName,
+                                ["LastName"] = user.LastName,
+                                ["Email"] = user.Email,
+                                ["PhoneNumber"] = user.PhoneNumber,
+                                ["Role"] = input.Role,
+                            }),
+                        ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(response);
@@ -687,9 +763,11 @@ public static class UserEndpoints
             int companyId,
             string userId,
             UpdateUserStatusRequest request,
+            HttpContext httpContext,
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             UserManager<ApplicationUser> userManager,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var authCheck = VerifyAdminCompanyAccess(currentUser, companyId);
@@ -803,6 +881,20 @@ public static class UserEndpoints
                     }
 
                     var response = ToResponse(user, assignedRole, DateTimeOffset.UtcNow);
+                    await auditRecorder.RecordForMasterUserChangeAsync(
+                        companyId,
+                        AuditLogRecorder.TryReadPreferredDatabaseId(httpContext),
+                        currentUser,
+                        new AuditLogEntry(
+                            user.IsActive ? AuditActions.UserActivated : AuditActions.UserDeactivated,
+                            AuditEntityTypes.User,
+                            user.Id,
+                            BuildUserLabel(user),
+                            $"{(user.IsActive ? "Activated" : "Deactivated")} user account '{BuildUserLabel(user)}'.",
+                            OldValues: new Dictionary<string, object?> { ["IsActive"] = !user.IsActive },
+                            NewValues: new Dictionary<string, object?> { ["IsActive"] = user.IsActive }),
+                        ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(response);
@@ -815,9 +907,11 @@ public static class UserEndpoints
             int companyId,
             string userId,
             AdminResetPasswordRequest request,
+            HttpContext httpContext,
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             UserManager<ApplicationUser> userManager,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var authCheck = VerifyAdminCompanyAccess(currentUser, companyId);
@@ -923,6 +1017,18 @@ public static class UserEndpoints
                         }
                     }
 
+                    await auditRecorder.RecordForMasterUserChangeAsync(
+                        companyId,
+                        AuditLogRecorder.TryReadPreferredDatabaseId(httpContext),
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.UserPasswordReset,
+                            AuditEntityTypes.User,
+                            user.Id,
+                            BuildUserLabel(user),
+                            $"Reset password for user '{BuildUserLabel(user)}'."),
+                        ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(new
@@ -937,9 +1043,11 @@ public static class UserEndpoints
         users.MapPatch("/{userId}/unlock", async (
             int companyId,
             string userId,
+            HttpContext httpContext,
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             UserManager<ApplicationUser> userManager,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var authCheck = VerifyAdminCompanyAccess(currentUser, companyId);
@@ -980,6 +1088,8 @@ public static class UserEndpoints
                         });
                     }
 
+                    bool wasLockedOut = EvaluateLockout(user.LockoutEnabled, user.LockoutEnd, DateTimeOffset.UtcNow).IsLockedOut;
+
                     if (!user.LockoutEnabled)
                     {
                         var enableLockoutResult = await userManager.SetLockoutEnabledAsync(user, enabled: true);
@@ -1012,6 +1122,20 @@ public static class UserEndpoints
 
                     var assignedRole = await GetSingleSupportedRoleNameAsync(masterDb, user.Id, ct);
                     var response = ToResponse(user, assignedRole, DateTimeOffset.UtcNow);
+                    await auditRecorder.RecordForMasterUserChangeAsync(
+                        companyId,
+                        AuditLogRecorder.TryReadPreferredDatabaseId(httpContext),
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.UserUnlocked,
+                            AuditEntityTypes.User,
+                            user.Id,
+                            BuildUserLabel(user),
+                            $"Unlocked user account '{BuildUserLabel(user)}'.",
+                            OldValues: new Dictionary<string, object?> { ["IsLockedOut"] = wasLockedOut },
+                            NewValues: new Dictionary<string, object?> { ["IsLockedOut"] = false }),
+                        ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(response);
@@ -1101,26 +1225,43 @@ public static class UserEndpoints
                 var pattern = $"%{EscapeLikePattern(trimmedSearch)}%";
                 agentsQuery = agentsQuery.Where(u =>
                     EF.Functions.Like(u.FirstName, pattern, "\\") ||
+                    (u.MiddleName != null && EF.Functions.Like(u.MiddleName, pattern, "\\")) ||
                     EF.Functions.Like(u.LastName, pattern, "\\") ||
                     EF.Functions.Like(u.FirstName + " " + u.LastName, pattern, "\\") ||
+                    (u.MiddleName != null && EF.Functions.Like(u.FirstName + " " + u.MiddleName + " " + u.LastName, pattern, "\\")) ||
                     EF.Functions.Like(u.LastName + ", " + u.FirstName, pattern, "\\") ||
+                    (u.MiddleName != null && EF.Functions.Like(u.LastName + ", " + u.FirstName + " " + u.MiddleName, pattern, "\\")) ||
                     (u.Email != null && EF.Functions.Like(u.Email, pattern, "\\")));
             }
 
-            var response = await agentsQuery
+            var projectedAgents = await agentsQuery
                 .OrderBy(u => u.LastName)
                 .ThenBy(u => u.FirstName)
+                .ThenBy(u => u.MiddleName)
                 .ThenBy(u => u.Id)
+                .Select(u => new
+                {
+                    u.Id,
+                    u.FirstName,
+                    u.MiddleName,
+                    u.LastName,
+                    u.Email,
+                    u.IsActive
+                })
+                .ToListAsync(cancellationToken);
+
+            var response = projectedAgents
                 .Select(u => new AgentDirectoryItemResponse
                 {
                     Id = u.Id,
                     FirstName = u.FirstName,
+                    MiddleName = u.MiddleName,
                     LastName = u.LastName,
-                    FullName = (u.FirstName + " " + u.LastName).Trim(),
+                    FullName = RealEstate.domain.PersonNameFormatter.FormatFullName(u.FirstName, u.MiddleName, u.LastName),
                     Email = u.Email ?? string.Empty,
                     IsActive = u.IsActive
                 })
-                .ToListAsync(cancellationToken);
+                .ToList();
 
             return Results.Ok(response);
         });
@@ -1186,11 +1327,13 @@ public static class UserEndpoints
     {
         var errors = ValidateProfileAndRoleFields(
             request.FirstName,
+            request.MiddleName,
             request.LastName,
             request.Email,
             request.PhoneNumber,
             request.Role,
             out var firstName,
+            out var middleName,
             out var lastName,
             out var email,
             out var phoneNumber,
@@ -1215,6 +1358,7 @@ public static class UserEndpoints
         return (new ValidatedCreateUserInput
         {
             FirstName = firstName,
+            MiddleName = middleName,
             LastName = lastName,
             Email = email!,
             PhoneNumber = phoneNumber,
@@ -1228,11 +1372,13 @@ public static class UserEndpoints
     {
         var errors = ValidateProfileAndRoleFields(
             request.FirstName,
+            request.MiddleName,
             request.LastName,
             request.Email,
             request.PhoneNumber,
             request.Role,
             out var firstName,
+            out var middleName,
             out var lastName,
             out var email,
             out var phoneNumber,
@@ -1246,6 +1392,7 @@ public static class UserEndpoints
         return (new ValidatedUpdateUserInput
         {
             FirstName = firstName,
+            MiddleName = middleName,
             LastName = lastName,
             Email = email!,
             PhoneNumber = phoneNumber,
@@ -1255,11 +1402,13 @@ public static class UserEndpoints
 
     private static Dictionary<string, string> ValidateProfileAndRoleFields(
         string? rawFirstName,
+        string? rawMiddleName,
         string? rawLastName,
         string? rawEmail,
         string? rawPhoneNumber,
         string? rawRole,
         out string firstName,
+        out string? middleName,
         out string lastName,
         out string? email,
         out string? phoneNumber,
@@ -1268,6 +1417,7 @@ public static class UserEndpoints
         var errors = new Dictionary<string, string>();
 
         firstName = rawFirstName?.Trim() ?? string.Empty;
+        middleName = TrimOrNull(rawMiddleName);
         lastName = rawLastName?.Trim() ?? string.Empty;
         email = TrimOrNull(rawEmail);
         phoneNumber = TrimOrNull(rawPhoneNumber);
@@ -1280,6 +1430,11 @@ public static class UserEndpoints
         else if (firstName.Length > 100)
         {
             errors["FirstName"] = "FirstName cannot exceed 100 characters.";
+        }
+
+        if (middleName is not null && middleName.Length > 100)
+        {
+            errors["MiddleName"] = "MiddleName cannot exceed 100 characters.";
         }
 
         if (lastName.Length == 0)
@@ -1601,6 +1756,7 @@ public static class UserEndpoints
             Email = user.Email ?? string.Empty,
             PhoneNumber = user.PhoneNumber,
             FirstName = user.FirstName,
+            MiddleName = user.MiddleName,
             LastName = user.LastName,
             Role = role,
             IsActive = user.IsActive,
@@ -1629,6 +1785,7 @@ public static class UserEndpoints
             Email = user.Email,
             PhoneNumber = user.PhoneNumber,
             FirstName = user.FirstName,
+            MiddleName = user.MiddleName,
             LastName = user.LastName,
             Role = role,
             IsActive = user.IsActive,
@@ -1637,5 +1794,18 @@ public static class UserEndpoints
             AccessFailedCount = user.AccessFailedCount,
             CreatedAt = SpecifyUtc(user.CreatedAt)
         };
+    }
+
+    private static string BuildUserLabel(ApplicationUser user)
+    {
+        var fullName = PersonNameFormatter.FormatFullName(user.FirstName, user.MiddleName, user.LastName);
+        if (!string.IsNullOrWhiteSpace(fullName) && !string.IsNullOrWhiteSpace(user.Email))
+        {
+            return $"{fullName} ({user.Email})";
+        }
+
+        return !string.IsNullOrWhiteSpace(fullName)
+            ? fullName
+            : (user.Email ?? user.Id);
     }
 }

@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -104,7 +105,9 @@ public static class FollowUpActivityEndpoints
         public string? AssignedAgentUserId { get; init; }
         public required DateTime CreatedAt { get; init; }
         public required string LeadCode { get; init; }
-        public required string LeadFullName { get; init; }
+        public required string LeadFirstName { get; init; }
+        public string? LeadMiddleName { get; init; }
+        public required string LeadLastName { get; init; }
         public required string LeadType { get; init; }
         public required string LeadStatus { get; init; }
     }
@@ -134,6 +137,7 @@ public static class FollowUpActivityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -221,6 +225,27 @@ public static class FollowUpActivityEndpoints
 
                 db.FollowUpActivities.Add(activity);
                 await db.SaveChangesAsync(ct);
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.FollowUpCreated,
+                        AuditEntityTypes.FollowUpActivity,
+                        activity.FollowUpActivityId.ToString(),
+                        $"{activity.Title} (Lead #{leadId})",
+                        $"Scheduled follow-up '{activity.Title}' for Lead #{leadId}.",
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["LeadId"] = activity.LeadId,
+                            ["Title"] = activity.Title,
+                            ["Description"] = activity.Description,
+                            ["DueDate"] = activity.DueDate,
+                            ["Status"] = activity.Status,
+                        }),
+                    ct);
+                await db.SaveChangesAsync(ct);
+
                 await transaction.CommitAsync(ct);
 
                 return Results.Created(
@@ -346,6 +371,7 @@ public static class FollowUpActivityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -432,6 +458,13 @@ public static class FollowUpActivityEndpoints
                 }
 
                 var now = DateTime.UtcNow;
+                var oldSnapshot = new Dictionary<string, object?>
+                {
+                    ["Title"] = activity.Title,
+                    ["Description"] = activity.Description,
+                    ["DueDate"] = activity.DueDate,
+                    ["Status"] = activity.Status,
+                };
 
                 // FollowUpActivityId, LeadId, CompletedAt, AssignedAgentUserId, and CreatedAt remain server-controlled.
                 activity.CompletedAt = ResolveCompletedAt(
@@ -444,6 +477,25 @@ public static class FollowUpActivityEndpoints
                 activity.DueDate = input.DueDate;
                 activity.Status = input.Status;
                 activity.AssignedAgentUserId = effectiveAgentUserId;
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.FollowUpUpdated,
+                        AuditEntityTypes.FollowUpActivity,
+                        activity.FollowUpActivityId.ToString(),
+                        $"{activity.Title} (Lead #{leadId})",
+                        $"Updated follow-up '{activity.Title}' for Lead #{leadId}.",
+                        OldValues: oldSnapshot,
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["Title"] = activity.Title,
+                            ["Description"] = activity.Description,
+                            ["DueDate"] = activity.DueDate,
+                            ["Status"] = activity.Status,
+                        }),
+                    ct);
 
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
@@ -462,6 +514,7 @@ public static class FollowUpActivityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -546,6 +599,7 @@ public static class FollowUpActivityEndpoints
                     return Results.Ok(ToResponse(activity));
                 }
 
+                var oldStatus = activity.Status;
                 var now = DateTime.UtcNow;
                 activity.CompletedAt = ResolveCompletedAt(
                     activity.Status,
@@ -553,6 +607,19 @@ public static class FollowUpActivityEndpoints
                     matchedStatus,
                     now);
                 activity.Status = matchedStatus;
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.FollowUpStatusChanged,
+                        AuditEntityTypes.FollowUpActivity,
+                        activity.FollowUpActivityId.ToString(),
+                        $"{activity.Title} (Lead #{leadId})",
+                        $"Changed follow-up '{activity.Title}' status from '{oldStatus}' to '{matchedStatus}'.",
+                        OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                        NewValues: new Dictionary<string, object?> { ["Status"] = matchedStatus }),
+                    ct);
 
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
@@ -570,6 +637,7 @@ public static class FollowUpActivityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -630,7 +698,27 @@ public static class FollowUpActivityEndpoints
                     });
                 }
 
+                var oldSnapshot = new Dictionary<string, object?>
+                {
+                    ["LeadId"] = activity.LeadId,
+                    ["Title"] = activity.Title,
+                    ["Description"] = activity.Description,
+                    ["DueDate"] = activity.DueDate,
+                    ["Status"] = activity.Status,
+                };
+
                 db.FollowUpActivities.Remove(activity);
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.FollowUpDeleted,
+                        AuditEntityTypes.FollowUpActivity,
+                        activity.FollowUpActivityId.ToString(),
+                        $"{activity.Title} (Lead #{leadId})",
+                        $"Deleted follow-up '{activity.Title}' from Lead #{leadId}.",
+                        OldValues: oldSnapshot),
+                    ct);
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
 
@@ -847,7 +935,9 @@ public static class FollowUpActivityEndpoints
                     AssignedAgentUserId = fa.AssignedAgentUserId,
                     CreatedAt = fa.CreatedAt,
                     LeadCode = fa.Lead.LeadCode,
-                    LeadFullName = (fa.Lead.FirstName + " " + fa.Lead.LastName).Trim(),
+                    LeadFirstName = fa.Lead.FirstName,
+                    LeadMiddleName = fa.Lead.MiddleName,
+                    LeadLastName = fa.Lead.LastName,
                     LeadType = fa.Lead.LeadType,
                     LeadStatus = fa.Lead.Status
                 })
@@ -1294,7 +1384,7 @@ public static class FollowUpActivityEndpoints
         AssignedAgentUserId = item.AssignedAgentUserId,
         CreatedAt = SpecifyUtc(item.CreatedAt),
         LeadCode = item.LeadCode,
-        LeadFullName = item.LeadFullName,
+        LeadFullName = RealEstate.domain.PersonNameFormatter.FormatFullName(item.LeadFirstName, item.LeadMiddleName, item.LeadLastName),
         LeadType = item.LeadType,
         LeadStatus = item.LeadStatus
     };

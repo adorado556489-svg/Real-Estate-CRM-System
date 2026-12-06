@@ -42,6 +42,7 @@ public static class CompanyBootstrapCli
         public required string CredentialKey { get; init; }
         public required string AdminEmail { get; init; }
         public required string AdminFirstName { get; init; }
+        public string? AdminMiddleName { get; init; }
         public required string AdminLastName { get; init; }
         public string? AdminPhoneNumber { get; init; }
     }
@@ -143,6 +144,7 @@ public static class CompanyBootstrapCli
             UserName = input.AdminEmail,
             Email = input.AdminEmail,
             FirstName = input.AdminFirstName,
+            MiddleName = input.AdminMiddleName,
             LastName = input.AdminLastName
         };
 
@@ -218,6 +220,7 @@ public static class CompanyBootstrapCli
                 Email = input.AdminEmail,
                 PhoneNumber = input.AdminPhoneNumber,
                 FirstName = input.AdminFirstName,
+                MiddleName = input.AdminMiddleName,
                 LastName = input.AdminLastName,
                 CompanyId = company.CompanyId,
                 IsActive = true,
@@ -519,6 +522,7 @@ public static class CompanyBootstrapCli
             : string.Empty;
         var adminEmail = GetTrimmed(values, "--admin-email");
         var adminFirstName = GetTrimmed(values, "--admin-first-name");
+        var adminMiddleName = GetTrimmedOrNull(values, "--admin-middle-name");
         var adminLastName = GetTrimmed(values, "--admin-last-name");
         var adminPhone = GetTrimmedOrNull(values, "--admin-phone");
 
@@ -532,6 +536,10 @@ public static class CompanyBootstrapCli
                 $"'--credential-key' is required, must not exceed {TenantCredentialKeyValidator.MaxLength} characters, and may contain only ASCII letters, digits, underscores ('_'), and hyphens ('-').");
         }
         ValidateRequiredString(adminFirstName, "--admin-first-name", 100, errors);
+        if (adminMiddleName is not null && adminMiddleName.Length > 100)
+        {
+            errors.Add("'--admin-middle-name' cannot exceed 100 characters.");
+        }
         ValidateRequiredString(adminLastName, "--admin-last-name", 100, errors);
 
         if (adminEmail.Length == 0)
@@ -566,6 +574,7 @@ public static class CompanyBootstrapCli
             CredentialKey = credentialKey,
             AdminEmail = adminEmail,
             AdminFirstName = adminFirstName,
+            AdminMiddleName = adminMiddleName,
             AdminLastName = adminLastName,
             AdminPhoneNumber = adminPhone
         };
@@ -581,6 +590,7 @@ public static class CompanyBootstrapCli
         optionName.Equals("--credential-key", StringComparison.OrdinalIgnoreCase) ||
         optionName.Equals("--admin-email", StringComparison.OrdinalIgnoreCase) ||
         optionName.Equals("--admin-first-name", StringComparison.OrdinalIgnoreCase) ||
+        optionName.Equals("--admin-middle-name", StringComparison.OrdinalIgnoreCase) ||
         optionName.Equals("--admin-last-name", StringComparison.OrdinalIgnoreCase) ||
         optionName.Equals("--admin-phone", StringComparison.OrdinalIgnoreCase);
 
@@ -727,6 +737,7 @@ public static class CompanyBootstrapCli
         writer.WriteLine("    --credential-key \"<CREDENTIAL KEY>\" \\");
         writer.WriteLine("    --admin-email \"<EMAIL>\" \\");
         writer.WriteLine("    --admin-first-name \"<FIRST NAME>\" \\");
+        writer.WriteLine("    [--admin-middle-name \"<MIDDLE NAME>\"] \\");
         writer.WriteLine("    --admin-last-name \"<LAST NAME>\" \\");
         writer.WriteLine("    [--admin-phone \"<PHONE>\"]");
         writer.WriteLine();

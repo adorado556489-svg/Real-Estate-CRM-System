@@ -22,6 +22,257 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("RealEstate.domain.entities.AgentCommission", b =>
+                {
+                    b.Property<int>("AgentCommissionId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("AgentCommissionId"));
+
+                    b.Property<string>("AppliedCalculationType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Percentage");
+
+                    b.Property<decimal>("AppliedRatePercent")
+                        .HasPrecision(7, 4)
+                        .HasColumnType("decimal(7,4)");
+
+                    b.Property<string>("AppliedRuleCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("AppliedRuleName")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<DateTime?>("ApprovedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ApprovedByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<decimal>("BasisAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("CancellationReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTime?>("CancelledAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CancelledByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<decimal>("CommissionAmount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("CommissionCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<int>("CommissionRuleId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("CreditedAgentUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateOnly>("EarnedDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<int>("OfferId")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("PaidAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("PaidByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateOnly?>("PayoutDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("PayoutMethod")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("PayoutReference")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("SalesOpportunityId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Pending");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("AgentCommissionId");
+
+                    b.HasIndex("CommissionCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AgentCommissions_CommissionCode");
+
+                    b.HasIndex("CommissionRuleId")
+                        .HasDatabaseName("IX_AgentCommissions_CommissionRuleId");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AgentCommissions_IdempotencyKey")
+                        .HasFilter("[IdempotencyKey] IS NOT NULL");
+
+                    b.HasIndex("OfferId")
+                        .HasDatabaseName("IX_AgentCommissions_OfferId");
+
+                    b.HasIndex("SalesOpportunityId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_AgentCommissions_SalesOpportunity_Active")
+                        .HasFilter("[Status] IN (N'Pending', N'Approved', N'Paid')");
+
+                    b.HasIndex("Status", "EarnedDate")
+                        .HasDatabaseName("IX_AgentCommissions_Status_EarnedDate");
+
+                    b.HasIndex("CreditedAgentUserId", "Status", "EarnedDate")
+                        .HasDatabaseName("IX_AgentCommissions_CreditedAgentUserId_Status_EarnedDate");
+
+                    b.ToTable("AgentCommissions", t =>
+                        {
+                            t.HasCheckConstraint("CK_AgentCommissions_AppliedCalculationType", "[AppliedCalculationType] IN (N'Percentage')");
+
+                            t.HasCheckConstraint("CK_AgentCommissions_AppliedRatePercent", "[AppliedRatePercent] > 0 AND [AppliedRatePercent] <= 100");
+
+                            t.HasCheckConstraint("CK_AgentCommissions_BasisAmount", "[BasisAmount] > 0");
+
+                            t.HasCheckConstraint("CK_AgentCommissions_CommissionAmount", "[CommissionAmount] >= 0");
+
+                            t.HasCheckConstraint("CK_AgentCommissions_PayoutMethod", "[PayoutMethod] IS NULL OR [PayoutMethod] IN (N'BankTransfer', N'Check', N'Cash', N'OnlinePayment', N'Other')");
+
+                            t.HasCheckConstraint("CK_AgentCommissions_RequiredStrings_NotBlank", "LEN(LTRIM(RTRIM([CommissionCode]))) > 0 AND LEN(LTRIM(RTRIM([AppliedRuleCode]))) > 0 AND LEN(LTRIM(RTRIM([AppliedRuleName]))) > 0 AND LEN(LTRIM(RTRIM([CreditedAgentUserId]))) > 0 AND LEN(LTRIM(RTRIM([CreatedByUserId]))) > 0");
+
+                            t.HasCheckConstraint("CK_AgentCommissions_Status", "[Status] IN (N'Pending', N'Approved', N'Paid', N'Cancelled')");
+
+                            t.HasCheckConstraint("CK_AgentCommissions_StatusAudit", "([Status] = N'Pending' AND [ApprovedAt] IS NULL AND [ApprovedByUserId] IS NULL AND [PaidAt] IS NULL AND [PaidByUserId] IS NULL AND [PayoutDate] IS NULL AND [PayoutMethod] IS NULL AND [PayoutReference] IS NULL AND [CancelledAt] IS NULL AND [CancelledByUserId] IS NULL AND [CancellationReason] IS NULL) OR ([Status] = N'Approved' AND [ApprovedAt] IS NOT NULL AND [ApprovedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([ApprovedByUserId]))) > 0 AND [PaidAt] IS NULL AND [PaidByUserId] IS NULL AND [PayoutDate] IS NULL AND [PayoutMethod] IS NULL AND [PayoutReference] IS NULL AND [CancelledAt] IS NULL AND [CancelledByUserId] IS NULL AND [CancellationReason] IS NULL) OR ([Status] = N'Paid' AND [ApprovedAt] IS NOT NULL AND [ApprovedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([ApprovedByUserId]))) > 0 AND [PaidAt] IS NOT NULL AND [PaidByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([PaidByUserId]))) > 0 AND [PayoutDate] IS NOT NULL AND [PayoutDate] >= [EarnedDate] AND [PayoutMethod] IS NOT NULL AND [CancelledAt] IS NULL AND [CancelledByUserId] IS NULL AND [CancellationReason] IS NULL) OR ([Status] = N'Cancelled' AND [CancelledAt] IS NOT NULL AND [CancelledByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([CancelledByUserId]))) > 0 AND [CancellationReason] IS NOT NULL AND LEN(LTRIM(RTRIM([CancellationReason]))) > 0 AND [PaidAt] IS NULL AND [PaidByUserId] IS NULL AND [PayoutDate] IS NULL AND [PayoutMethod] IS NULL AND [PayoutReference] IS NULL AND (([ApprovedAt] IS NULL AND [ApprovedByUserId] IS NULL) OR ([ApprovedAt] IS NOT NULL AND [ApprovedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([ApprovedByUserId]))) > 0)))");
+                        });
+                });
+
+            modelBuilder.Entity("RealEstate.domain.entities.AuditLog", b =>
+                {
+                    b.Property<long>("AuditLogId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<long>("AuditLogId"));
+
+                    b.Property<string>("Action")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("nvarchar(60)");
+
+                    b.Property<string>("ActorDisplayName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("ActorEmail")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("ActorRole")
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("ActorUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("EntityDisplayLabel")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("EntityId")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("EntityType")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("NewValues")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<string>("OldValues")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.HasKey("AuditLogId");
+
+                    b.HasIndex("CreatedAtUtc")
+                        .HasDatabaseName("IX_AuditLogs_CreatedAtUtc");
+
+                    b.HasIndex("Action", "CreatedAtUtc")
+                        .HasDatabaseName("IX_AuditLogs_Action_CreatedAtUtc");
+
+                    b.HasIndex("ActorUserId", "CreatedAtUtc")
+                        .HasDatabaseName("IX_AuditLogs_ActorUserId_CreatedAtUtc");
+
+                    b.HasIndex("EntityType", "CreatedAtUtc")
+                        .HasDatabaseName("IX_AuditLogs_EntityType_CreatedAtUtc");
+
+                    b.HasIndex("EntityType", "EntityId")
+                        .HasDatabaseName("IX_AuditLogs_EntityType_EntityId");
+
+                    b.ToTable("AuditLogs", t =>
+                        {
+                            t.HasCheckConstraint("CK_AuditLogs_RequiredStrings_NotBlank", "LEN(LTRIM(RTRIM([ActorUserId]))) > 0 AND LEN(LTRIM(RTRIM([ActorDisplayName]))) > 0 AND LEN(LTRIM(RTRIM([Action]))) > 0 AND LEN(LTRIM(RTRIM([EntityType]))) > 0 AND LEN(LTRIM(RTRIM([EntityId]))) > 0 AND LEN(LTRIM(RTRIM([Description]))) > 0");
+                        });
+                });
+
             modelBuilder.Entity("RealEstate.domain.entities.BuyerInquiry", b =>
                 {
                     b.Property<int>("BuyerInquiryId")
@@ -32,6 +283,11 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2");
+
+                    b.Property<string>("InquiryCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
 
                     b.Property<DateTime>("InquiryDate")
                         .HasColumnType("datetime2");
@@ -64,11 +320,196 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
 
                     b.HasKey("BuyerInquiryId");
 
+                    b.HasIndex("InquiryCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_BuyerInquiries_InquiryCode");
+
                     b.HasIndex("LeadId");
 
                     b.HasIndex("PropertyId");
 
-                    b.ToTable("BuyerInquiries");
+                    b.ToTable("BuyerInquiries", t =>
+                        {
+                            t.HasCheckConstraint("CK_BuyerInquiries_InquiryCode_NotBlank", "LEN(LTRIM(RTRIM([InquiryCode]))) > 0");
+                        });
+                });
+
+            modelBuilder.Entity("RealEstate.domain.entities.CommissionRule", b =>
+                {
+                    b.Property<int>("CommissionRuleId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CommissionRuleId"));
+
+                    b.Property<string>("CalculationType")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Percentage");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("Description")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(150)
+                        .HasColumnType("nvarchar(150)");
+
+                    b.Property<decimal>("RatePercent")
+                        .HasPrecision(7, 4)
+                        .HasColumnType("decimal(7,4)");
+
+                    b.Property<string>("RuleCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("UpdatedByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.HasKey("CommissionRuleId");
+
+                    b.HasIndex("IsActive")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CommissionRules_SingleActive")
+                        .HasFilter("[IsActive] = 1");
+
+                    b.HasIndex("RuleCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CommissionRules_RuleCode");
+
+                    b.ToTable("CommissionRules", t =>
+                        {
+                            t.HasCheckConstraint("CK_CommissionRules_CalculationType", "[CalculationType] IN (N'Percentage')");
+
+                            t.HasCheckConstraint("CK_CommissionRules_CreatedByUserId_NotBlank", "LEN(LTRIM(RTRIM([CreatedByUserId]))) > 0");
+
+                            t.HasCheckConstraint("CK_CommissionRules_Name_NotBlank", "LEN(LTRIM(RTRIM([Name]))) > 0");
+
+                            t.HasCheckConstraint("CK_CommissionRules_RatePercent", "[RatePercent] > 0 AND [RatePercent] <= 100");
+
+                            t.HasCheckConstraint("CK_CommissionRules_RuleCode_NotBlank", "LEN(LTRIM(RTRIM([RuleCode]))) > 0");
+                        });
+                });
+
+            modelBuilder.Entity("RealEstate.domain.entities.Customer", b =>
+                {
+                    b.Property<int>("CustomerId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CustomerId"));
+
+                    b.Property<string>("AssignedAgentUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime>("ConvertedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ConvertedByUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("CustomerCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<string>("CustomerType")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<string>("Email")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<string>("FirstName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("LastName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<int>("LeadId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("MiddleName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<string>("PhoneNumber")
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Active");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("CustomerId");
+
+                    b.HasIndex("AssignedAgentUserId");
+
+                    b.HasIndex("ConvertedAt");
+
+                    b.HasIndex("CustomerCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Customers_CustomerCode");
+
+                    b.HasIndex("LeadId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Customers_LeadId");
+
+                    b.HasIndex("CustomerType", "Status");
+
+                    b.ToTable("Customers", t =>
+                        {
+                            t.HasCheckConstraint("CK_Customers_AssignedAgentUserId_NotBlank", "LEN(LTRIM(RTRIM([AssignedAgentUserId]))) > 0");
+
+                            t.HasCheckConstraint("CK_Customers_ConvertedByUserId_NotBlank", "LEN(LTRIM(RTRIM([ConvertedByUserId]))) > 0");
+
+                            t.HasCheckConstraint("CK_Customers_CustomerType", "[CustomerType] IN (N'Buyer', N'Seller')");
+
+                            t.HasCheckConstraint("CK_Customers_Status", "[Status] IN (N'Active', N'Inactive')");
+                        });
                 });
 
             modelBuilder.Entity("RealEstate.domain.entities.CustomerInteraction", b =>
@@ -117,6 +558,142 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                     b.ToTable("CustomerInteractions", t =>
                         {
                             t.HasCheckConstraint("CK_CustomerInteractions_InteractionType", "[InteractionType] IN (N'Call', N'Email', N'Meeting', N'SiteVisit', N'Message')");
+                        });
+                });
+
+            modelBuilder.Entity("RealEstate.domain.entities.CustomerPayment", b =>
+                {
+                    b.Property<int>("CustomerPaymentId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("int");
+
+                    SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("CustomerPaymentId"));
+
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
+                    b.Property<string>("AssignedAgentUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<int>("CustomerId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("nvarchar(1000)");
+
+                    b.Property<int>("OfferId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("PaymentCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
+                    b.Property<DateOnly>("PaymentDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("PaymentMethod")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("PaymentType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("nvarchar(30)");
+
+                    b.Property<string>("RecordedByUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<string>("ReferenceNumber")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<DateTime?>("ReversedAt")
+                        .HasColumnType("datetime2");
+
+                    b.Property<string>("ReversedByUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("nvarchar(450)");
+
+                    b.Property<int>("SalesOpportunityId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)")
+                        .HasDefaultValue("Completed");
+
+                    b.Property<string>("StatusReason")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("CustomerPaymentId");
+
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CustomerPayments_IdempotencyKey")
+                        .HasFilter("[IdempotencyKey] IS NOT NULL");
+
+                    b.HasIndex("OfferId")
+                        .HasDatabaseName("IX_CustomerPayments_OfferId");
+
+                    b.HasIndex("PaymentCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CustomerPayments_PaymentCode");
+
+                    b.HasIndex("AssignedAgentUserId", "PaymentDate")
+                        .HasDatabaseName("IX_CustomerPayments_AssignedAgentUserId_PaymentDate");
+
+                    b.HasIndex("CustomerId", "PaymentDate")
+                        .HasDatabaseName("IX_CustomerPayments_CustomerId_PaymentDate");
+
+                    b.HasIndex("PaymentMethod", "ReferenceNumber")
+                        .IsUnique()
+                        .HasDatabaseName("UX_CustomerPayments_Method_Reference_Completed")
+                        .HasFilter("[ReferenceNumber] IS NOT NULL AND [Status] = N'Completed'");
+
+                    b.HasIndex("SalesOpportunityId", "Status")
+                        .HasDatabaseName("IX_CustomerPayments_SalesOpportunityId_Status");
+
+                    b.HasIndex("Status", "PaymentDate")
+                        .HasDatabaseName("IX_CustomerPayments_Status_PaymentDate");
+
+                    b.ToTable("CustomerPayments", t =>
+                        {
+                            t.HasCheckConstraint("CK_CustomerPayments_Amount", "[Amount] > 0");
+
+                            t.HasCheckConstraint("CK_CustomerPayments_AssignedAgentUserId_NotBlank", "LEN(LTRIM(RTRIM([AssignedAgentUserId]))) > 0");
+
+                            t.HasCheckConstraint("CK_CustomerPayments_PaymentCode_NotBlank", "LEN(LTRIM(RTRIM([PaymentCode]))) > 0");
+
+                            t.HasCheckConstraint("CK_CustomerPayments_PaymentMethod", "[PaymentMethod] IN (N'Cash', N'BankTransfer', N'Check', N'CreditCard', N'OnlinePayment', N'Other')");
+
+                            t.HasCheckConstraint("CK_CustomerPayments_PaymentType", "[PaymentType] IN (N'ReservationFee', N'EarnestMoney', N'DownPayment', N'Installment', N'ClosingBalance', N'FullPayment', N'FinancingDisbursement', N'Other')");
+
+                            t.HasCheckConstraint("CK_CustomerPayments_RecordedByUserId_NotBlank", "LEN(LTRIM(RTRIM([RecordedByUserId]))) > 0");
+
+                            t.HasCheckConstraint("CK_CustomerPayments_ReversalAudit", "([Status] = N'Completed' AND [ReversedAt] IS NULL AND [ReversedByUserId] IS NULL AND [StatusReason] IS NULL) OR ([Status] IN (N'Voided', N'Refunded') AND [ReversedAt] IS NOT NULL AND [ReversedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([ReversedByUserId]))) > 0 AND [StatusReason] IS NOT NULL AND LEN(LTRIM(RTRIM([StatusReason]))) > 0)");
+
+                            t.HasCheckConstraint("CK_CustomerPayments_Status", "[Status] IN (N'Completed', N'Voided', N'Refunded')");
                         });
                 });
 
@@ -217,6 +794,10 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<string>("MiddleName")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
                     b.Property<string>("Notes")
                         .HasMaxLength(1000)
                         .HasColumnType("nvarchar(1000)");
@@ -283,6 +864,11 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<string>("OfferCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.Property<DateOnly?>("ProposedClosingDate")
                         .HasColumnType("date");
 
@@ -318,6 +904,16 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
 
                     b.HasKey("OfferId");
 
+                    b.HasIndex("OfferCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_Offers_OfferCode");
+
+                    b.HasIndex("SalesOpportunityId", "CreatedAt")
+                        .HasDatabaseName("IX_Offers_SalesOpportunityId_CreatedAt");
+
+                    b.HasIndex("Status", "ExpirationDate")
+                        .HasDatabaseName("IX_Offers_Status_ExpirationDate");
+
                     b.HasIndex(new[] { "SalesOpportunityId" }, "UX_Offers_SalesOpportunity_Accepted")
                         .IsUnique()
                         .HasFilter("[IsActive] = 1 AND [Status] = N'Accepted'");
@@ -326,12 +922,6 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                         .IsUnique()
                         .HasFilter("[IsActive] = 1 AND [Status] = N'Submitted'");
 
-                    b.HasIndex("SalesOpportunityId", "CreatedAt")
-                        .HasDatabaseName("IX_Offers_SalesOpportunityId_CreatedAt");
-
-                    b.HasIndex("Status", "ExpirationDate")
-                        .HasDatabaseName("IX_Offers_Status_ExpirationDate");
-
                     b.ToTable("Offers", t =>
                         {
                             t.HasCheckConstraint("CK_Offers_DateOrder", "[ExpirationDate] IS NULL OR [ProposedClosingDate] IS NULL OR [ProposedClosingDate] >= [ExpirationDate]");
@@ -339,6 +929,8 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                             t.HasCheckConstraint("CK_Offers_DecisionTimestamp", "([Status] IN (N'Accepted', N'Rejected') AND [RespondedAt] IS NOT NULL) OR ([Status] NOT IN (N'Accepted', N'Rejected') AND [RespondedAt] IS NULL)");
 
                             t.HasCheckConstraint("CK_Offers_OfferAmount", "[OfferAmount] > 0");
+
+                            t.HasCheckConstraint("CK_Offers_OfferCode_NotBlank", "LEN(LTRIM(RTRIM([OfferCode]))) > 0");
 
                             t.HasCheckConstraint("CK_Offers_Status", "[Status] IN (N'Draft', N'Submitted', N'Accepted', N'Rejected', N'Withdrawn', N'Expired')");
 
@@ -482,6 +1074,11 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                         .HasMaxLength(20)
                         .HasColumnType("nvarchar(20)");
 
+                    b.Property<string>("SubmissionCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
+
                     b.Property<DateTime>("SubmittedAt")
                         .HasColumnType("datetime2");
 
@@ -491,9 +1088,47 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
 
                     b.HasIndex("Status");
 
+                    b.HasIndex("SubmissionCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_PropertySubmissions_SubmissionCode");
+
                     b.ToTable("PropertySubmissions", t =>
                         {
                             t.HasCheckConstraint("CK_PropertySubmissions_Status", "[Status] IN (N'Pending', N'Accepted', N'Rejected')");
+
+                            t.HasCheckConstraint("CK_PropertySubmissions_SubmissionCode_NotBlank", "LEN(LTRIM(RTRIM([SubmissionCode]))) > 0");
+                        });
+                });
+
+            modelBuilder.Entity("RealEstate.domain.entities.RecordCodeSequence", b =>
+                {
+                    b.Property<int>("CompanyId")
+                        .HasColumnType("int");
+
+                    b.Property<string>("ModulePrefix")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
+                    b.Property<int>("SequenceYear")
+                        .HasColumnType("int");
+
+                    b.Property<int>("LastNumber")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("datetime2");
+
+                    b.HasKey("CompanyId", "ModulePrefix", "SequenceYear");
+
+                    b.ToTable("RecordCodeSequences", t =>
+                        {
+                            t.HasCheckConstraint("CK_RecordCodeSequences_CompanyId_Positive", "[CompanyId] > 0");
+
+                            t.HasCheckConstraint("CK_RecordCodeSequences_LastNumber_NonNegative", "[LastNumber] >= 0");
+
+                            t.HasCheckConstraint("CK_RecordCodeSequences_ModulePrefix_NotBlank", "LEN(LTRIM(RTRIM([ModulePrefix]))) > 0");
+
+                            t.HasCheckConstraint("CK_RecordCodeSequences_SequenceYear_Range", "[SequenceYear] >= 2000 AND [SequenceYear] <= 9999");
                         });
                 });
 
@@ -590,10 +1225,6 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
 
                     b.HasIndex("PropertyId");
 
-                    b.HasIndex(new[] { "PropertyId" }, "UX_SalesOpportunities_Property_Won")
-                        .IsUnique()
-                        .HasFilter("[IsActive] = 1 AND [Stage] = N'Won'");
-
                     b.HasIndex("AssignedAgentUserId", "Stage");
 
                     b.HasIndex("LeadId", "PropertyId")
@@ -602,6 +1233,10 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                         .HasFilter("[IsActive] = 1 AND [Stage] IN (N'Prospecting', N'Qualified', N'Viewing', N'Negotiation', N'OnHold')");
 
                     b.HasIndex("Stage", "ExpectedCloseDate");
+
+                    b.HasIndex(new[] { "PropertyId" }, "UX_SalesOpportunities_Property_Won")
+                        .IsUnique()
+                        .HasFilter("[IsActive] = 1 AND [Stage] = N'Won'");
 
                     b.ToTable("SalesOpportunities", t =>
                         {
@@ -622,6 +1257,11 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                         .HasColumnType("int");
 
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("ViewingAppointmentId"));
+
+                    b.Property<string>("AppointmentCode")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("nvarchar(50)");
 
                     b.Property<string>("AssignedAgentUserId")
                         .IsRequired()
@@ -673,6 +1313,10 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
 
                     b.HasKey("ViewingAppointmentId");
 
+                    b.HasIndex("AppointmentCode")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ViewingAppointments_AppointmentCode");
+
                     b.HasIndex("LeadId");
 
                     b.HasIndex("Status", "ScheduledStartAt");
@@ -683,10 +1327,39 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
 
                     b.ToTable("ViewingAppointments", t =>
                         {
+                            t.HasCheckConstraint("CK_ViewingAppointments_AppointmentCode_NotBlank", "LEN(LTRIM(RTRIM([AppointmentCode]))) > 0");
+
                             t.HasCheckConstraint("CK_ViewingAppointments_Status", "[Status] IN (N'Scheduled', N'Confirmed', N'Completed', N'Cancelled', N'NoShow')");
 
                             t.HasCheckConstraint("CK_ViewingAppointments_TimeRange", "[ScheduledEndAt] > [ScheduledStartAt]");
                         });
+                });
+
+            modelBuilder.Entity("RealEstate.domain.entities.AgentCommission", b =>
+                {
+                    b.HasOne("RealEstate.domain.entities.CommissionRule", "CommissionRule")
+                        .WithMany()
+                        .HasForeignKey("CommissionRuleId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RealEstate.domain.entities.Offer", "Offer")
+                        .WithMany()
+                        .HasForeignKey("OfferId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RealEstate.domain.entities.SalesOpportunity", "SalesOpportunity")
+                        .WithMany()
+                        .HasForeignKey("SalesOpportunityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("CommissionRule");
+
+                    b.Navigation("Offer");
+
+                    b.Navigation("SalesOpportunity");
                 });
 
             modelBuilder.Entity("RealEstate.domain.entities.BuyerInquiry", b =>
@@ -707,6 +1380,17 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                     b.Navigation("Property");
                 });
 
+            modelBuilder.Entity("RealEstate.domain.entities.Customer", b =>
+                {
+                    b.HasOne("RealEstate.domain.entities.Lead", "Lead")
+                        .WithOne("Customer")
+                        .HasForeignKey("RealEstate.domain.entities.Customer", "LeadId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Lead");
+                });
+
             modelBuilder.Entity("RealEstate.domain.entities.CustomerInteraction", b =>
                 {
                     b.HasOne("RealEstate.domain.entities.Lead", "Lead")
@@ -716,6 +1400,33 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                         .IsRequired();
 
                     b.Navigation("Lead");
+                });
+
+            modelBuilder.Entity("RealEstate.domain.entities.CustomerPayment", b =>
+                {
+                    b.HasOne("RealEstate.domain.entities.Customer", "Customer")
+                        .WithMany("Payments")
+                        .HasForeignKey("CustomerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RealEstate.domain.entities.Offer", "Offer")
+                        .WithMany("Payments")
+                        .HasForeignKey("OfferId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("RealEstate.domain.entities.SalesOpportunity", "SalesOpportunity")
+                        .WithMany("Payments")
+                        .HasForeignKey("SalesOpportunityId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Customer");
+
+                    b.Navigation("Offer");
+
+                    b.Navigation("SalesOpportunity");
                 });
 
             modelBuilder.Entity("RealEstate.domain.entities.FollowUpActivity", b =>
@@ -789,9 +1500,16 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                     b.Navigation("Property");
                 });
 
+            modelBuilder.Entity("RealEstate.domain.entities.Customer", b =>
+                {
+                    b.Navigation("Payments");
+                });
+
             modelBuilder.Entity("RealEstate.domain.entities.Lead", b =>
                 {
                     b.Navigation("BuyerInquiries");
+
+                    b.Navigation("Customer");
 
                     b.Navigation("CustomerInteractions");
 
@@ -804,6 +1522,11 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
                     b.Navigation("ViewingAppointments");
                 });
 
+            modelBuilder.Entity("RealEstate.domain.entities.Offer", b =>
+                {
+                    b.Navigation("Payments");
+                });
+
             modelBuilder.Entity("RealEstate.domain.entities.Property", b =>
                 {
                     b.Navigation("SalesOpportunities");
@@ -814,6 +1537,8 @@ namespace RealEstate.infrastructure.Migrations.TenantCRM
             modelBuilder.Entity("RealEstate.domain.entities.SalesOpportunity", b =>
                 {
                     b.Navigation("Offers");
+
+                    b.Navigation("Payments");
                 });
 #pragma warning restore 612, 618
         }

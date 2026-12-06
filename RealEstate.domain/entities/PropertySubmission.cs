@@ -6,6 +6,8 @@ namespace RealEstate.domain.entities
     {
         public int PropertySubmissionId { get; set; }
 
+        public string SubmissionCode { get; set; } = string.Empty;
+
         public int LeadId { get; set; }
 
         public Lead Lead { get; set; } = null!;

@@ -9,6 +9,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -115,6 +116,7 @@ public static partial class ViewingAppointmentEndpoints
     public sealed class ViewingAppointmentResponse
     {
         public required int ViewingAppointmentId { get; init; }
+        public required string AppointmentCode { get; init; }
         public required int PropertyId { get; init; }
         public required int LeadId { get; init; }
         public required string AssignedAgentUserId { get; init; }
@@ -233,6 +235,8 @@ public static partial class ViewingAppointmentEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IRecordCodeGenerator recordCodeGenerator,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -328,8 +332,15 @@ public static partial class ViewingAppointmentEndpoints
                         return conflictError;
                     }
 
+                    var appointmentCode = await recordCodeGenerator.GenerateNextCodeAsync(
+                        db,
+                        currentUser.CompanyId!.Value,
+                        RecordCodePrefixes.ViewingAppointment,
+                        ct);
+
                     var appointment = new ViewingAppointment
                     {
+                        AppointmentCode = appointmentCode,
                         PropertyId = input.PropertyId,
                         LeadId = input.LeadId,
                         AssignedAgentUserId = effectiveAgentUserId,
@@ -343,6 +354,29 @@ public static partial class ViewingAppointmentEndpoints
 
                     db.ViewingAppointments.Add(appointment);
                     await db.SaveChangesAsync(ct);
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.AppointmentScheduled,
+                            AuditEntityTypes.ViewingAppointment,
+                            appointment.ViewingAppointmentId.ToString(),
+                            $"{appointment.AppointmentCode} (Property #{appointment.PropertyId})",
+                            $"Scheduled viewing appointment '{appointment.AppointmentCode}' for Property #{appointment.PropertyId} and Lead #{appointment.LeadId}.",
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["AppointmentCode"] = appointment.AppointmentCode,
+                                ["PropertyId"] = appointment.PropertyId,
+                                ["LeadId"] = appointment.LeadId,
+                                ["ScheduledStartAt"] = appointment.ScheduledStartAt,
+                                ["ScheduledEndAt"] = appointment.ScheduledEndAt,
+                                ["Status"] = appointment.Status,
+                                ["Notes"] = appointment.Notes,
+                            }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Created(
@@ -579,6 +613,7 @@ public static partial class ViewingAppointmentEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -701,6 +736,18 @@ public static partial class ViewingAppointmentEndpoints
                         return conflictError;
                     }
 
+                    var oldStartAt = appointment.ScheduledStartAt;
+                    var oldEndAt = appointment.ScheduledEndAt;
+                    var oldSnapshot = new Dictionary<string, object?>
+                    {
+                        ["PropertyId"] = appointment.PropertyId,
+                        ["LeadId"] = appointment.LeadId,
+                        ["ScheduledStartAt"] = appointment.ScheduledStartAt,
+                        ["ScheduledEndAt"] = appointment.ScheduledEndAt,
+                        ["Notes"] = appointment.Notes,
+                        ["OutcomeNotes"] = appointment.OutcomeNotes,
+                    };
+
                     appointment.PropertyId = input.PropertyId;
                     appointment.LeadId = input.LeadId;
                     appointment.AssignedAgentUserId = effectiveAgentUserId;
@@ -709,6 +756,32 @@ public static partial class ViewingAppointmentEndpoints
                     appointment.Notes = input.Notes;
                     appointment.OutcomeNotes = input.OutcomeNotes;
                     appointment.UpdatedAt = DateTime.UtcNow;
+
+                    bool rescheduled = oldStartAt != appointment.ScheduledStartAt || oldEndAt != appointment.ScheduledEndAt;
+                    string action = rescheduled
+                        ? AuditActions.AppointmentRescheduled
+                        : AuditActions.AppointmentUpdated;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            action,
+                            AuditEntityTypes.ViewingAppointment,
+                            appointment.ViewingAppointmentId.ToString(),
+                            $"{appointment.AppointmentCode} (Property #{appointment.PropertyId})",
+                            $"{(rescheduled ? "Rescheduled" : "Updated")} viewing appointment '{appointment.AppointmentCode}'.",
+                            OldValues: oldSnapshot,
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["PropertyId"] = appointment.PropertyId,
+                                ["LeadId"] = appointment.LeadId,
+                                ["ScheduledStartAt"] = appointment.ScheduledStartAt,
+                                ["ScheduledEndAt"] = appointment.ScheduledEndAt,
+                                ["Notes"] = appointment.Notes,
+                                ["OutcomeNotes"] = appointment.OutcomeNotes,
+                            }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
                     await transaction.CommitAsync(ct);
@@ -726,6 +799,7 @@ public static partial class ViewingAppointmentEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -821,8 +895,22 @@ public static partial class ViewingAppointmentEndpoints
                         return conflictError;
                     }
 
+                    var oldStatus = appointment.Status;
                     appointment.Status = ViewingAppointmentStatuses.Confirmed;
                     appointment.UpdatedAt = DateTime.UtcNow;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.AppointmentConfirmed,
+                            AuditEntityTypes.ViewingAppointment,
+                            appointment.ViewingAppointmentId.ToString(),
+                            $"{appointment.AppointmentCode} (Property #{appointment.PropertyId})",
+                            $"Confirmed viewing appointment '{appointment.AppointmentCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                            NewValues: new Dictionary<string, object?> { ["Status"] = appointment.Status }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
                     await transaction.CommitAsync(ct);
@@ -841,6 +929,7 @@ public static partial class ViewingAppointmentEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -918,6 +1007,7 @@ public static partial class ViewingAppointmentEndpoints
                         });
                     }
 
+                    var oldStatus = appointment.Status;
                     var now = DateTime.UtcNow;
                     appointment.Status = ViewingAppointmentStatuses.Completed;
                     appointment.CompletedAt = now;
@@ -926,6 +1016,23 @@ public static partial class ViewingAppointmentEndpoints
                         appointment.OutcomeNotes = outcomeNotes;
                     }
                     appointment.UpdatedAt = now;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.AppointmentCompleted,
+                            AuditEntityTypes.ViewingAppointment,
+                            appointment.ViewingAppointmentId.ToString(),
+                            $"{appointment.AppointmentCode} (Property #{appointment.PropertyId})",
+                            $"Completed viewing appointment '{appointment.AppointmentCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["Status"] = appointment.Status,
+                                ["OutcomeNotes"] = appointment.OutcomeNotes,
+                            }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
                     await transaction.CommitAsync(ct);
@@ -944,6 +1051,7 @@ public static partial class ViewingAppointmentEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1038,11 +1146,29 @@ public static partial class ViewingAppointmentEndpoints
                         });
                     }
 
+                    var oldStatus = appointment.Status;
                     var now = DateTime.UtcNow;
                     appointment.Status = ViewingAppointmentStatuses.Cancelled;
                     appointment.CancellationReason = cancellationReason;
                     appointment.CancelledAt = now;
                     appointment.UpdatedAt = now;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.AppointmentCancelled,
+                            AuditEntityTypes.ViewingAppointment,
+                            appointment.ViewingAppointmentId.ToString(),
+                            $"{appointment.AppointmentCode} (Property #{appointment.PropertyId})",
+                            $"Cancelled viewing appointment '{appointment.AppointmentCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["Status"] = appointment.Status,
+                                ["CancellationReason"] = appointment.CancellationReason,
+                            }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
                     await transaction.CommitAsync(ct);
@@ -1061,6 +1187,7 @@ public static partial class ViewingAppointmentEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1138,12 +1265,30 @@ public static partial class ViewingAppointmentEndpoints
                         });
                     }
 
+                    var oldStatus = appointment.Status;
                     appointment.Status = ViewingAppointmentStatuses.NoShow;
                     if (outcomeNotes is not null)
                     {
                         appointment.OutcomeNotes = outcomeNotes;
                     }
                     appointment.UpdatedAt = DateTime.UtcNow;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.AppointmentNoShow,
+                            AuditEntityTypes.ViewingAppointment,
+                            appointment.ViewingAppointmentId.ToString(),
+                            $"{appointment.AppointmentCode} (Property #{appointment.PropertyId})",
+                            $"Marked viewing appointment '{appointment.AppointmentCode}' as No-Show.",
+                            OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["Status"] = appointment.Status,
+                                ["OutcomeNotes"] = appointment.OutcomeNotes,
+                            }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
                     await transaction.CommitAsync(ct);
@@ -1711,6 +1856,7 @@ public static partial class ViewingAppointmentEndpoints
     private static ViewingAppointmentResponse ToResponse(ViewingAppointment appointment) => new()
     {
         ViewingAppointmentId = appointment.ViewingAppointmentId,
+        AppointmentCode = appointment.AppointmentCode,
         PropertyId = appointment.PropertyId,
         LeadId = appointment.LeadId,
         AssignedAgentUserId = appointment.AssignedAgentUserId,

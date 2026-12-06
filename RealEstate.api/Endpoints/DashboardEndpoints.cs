@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -75,6 +76,15 @@ public static class DashboardEndpoints
         public string? Outcome { get; init; }
     }
 
+    public sealed class DashboardAppliedFiltersResponse
+    {
+        public DateOnly? DateFrom { get; init; }
+        public DateOnly? DateTo { get; init; }
+        public string? AssignedAgentUserId { get; init; }
+        public string? PropertyType { get; init; }
+        public required string Scope { get; init; }
+    }
+
     public sealed class DashboardSummaryResponse
     {
         public required DateTime GeneratedAtUtc { get; init; }
@@ -82,8 +92,11 @@ public static class DashboardEndpoints
         public required DashboardLeadsSummary Leads { get; init; }
         public required DashboardSalesOpportunitiesSummary SalesOpportunities { get; init; }
         public required IReadOnlyList<DashboardUpcomingAppointmentItem> UpcomingAppointments { get; init; }
+        public int UpcomingAppointmentsTotalCount { get; init; }
         public required DashboardFollowUpSummary FollowUpSummary { get; init; }
         public required IReadOnlyList<DashboardRecentInteractionItem> RecentInteractions { get; init; }
+        public IReadOnlyList<string> AvailablePropertyTypes { get; init; } = Array.Empty<string>();
+        public DashboardAppliedFiltersResponse? AppliedFilters { get; init; }
     }
 
     private sealed class UpcomingAppointmentProjection
@@ -97,7 +110,9 @@ public static class DashboardEndpoints
         public required string PropertyName { get; init; }
         public required int LeadId { get; init; }
         public required string LeadCode { get; init; }
-        public required string LeadFullName { get; init; }
+        public required string LeadFirstName { get; init; }
+        public string? LeadMiddleName { get; init; }
+        public required string LeadLastName { get; init; }
         public required string AssignedAgentUserId { get; init; }
     }
 
@@ -106,7 +121,9 @@ public static class DashboardEndpoints
         public required int CustomerInteractionId { get; init; }
         public required int LeadId { get; init; }
         public required string LeadCode { get; init; }
-        public required string LeadFullName { get; init; }
+        public required string LeadFirstName { get; init; }
+        public string? LeadMiddleName { get; init; }
+        public required string LeadLastName { get; init; }
         public required DateTime InteractionDate { get; init; }
         public required string InteractionType { get; init; }
         public string? Subject { get; init; }
@@ -120,27 +137,34 @@ public static class DashboardEndpoints
             .RequireAuthorization(AuthPolicies.CompanyMember)
             .RequireCompanyRouteMatch();
 
-        // Read-only aggregated CRM summary (Admin: company-wide active records; Agent: scoped to authorized records only)
+        // Read-only aggregated CRM summary (Admin: company-wide active records with optional agent filter;
+        // Agent: strictly scoped to authorized records only)
         dashboard.MapGet("/summary", async (
             int companyId,
             int companyDatabaseId,
+            DateOnly? dateFrom,
+            DateOnly? dateTo,
+            string? assignedAgentUserId,
+            string? propertyType,
             IAuthenticatedUserAccessor currentUser,
             ITenantDbContextFactory tenantDbContextFactory,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
-            if (accessError is not null)
+            var validation = DashboardFilterRules.ValidateAndResolveFilters(
+                currentUser,
+                companyId,
+                companyDatabaseId,
+                dateFrom,
+                dateTo,
+                assignedAgentUserId,
+                propertyType);
+
+            if (!validation.IsValid)
             {
-                return accessError;
+                return DashboardFilterRules.ToErrorHttpResult(validation);
             }
 
-            if (companyId <= 0 || companyDatabaseId <= 0)
-            {
-                return Results.BadRequest(new
-                {
-                    message = "companyId and companyDatabaseId must be positive integers."
-                });
-            }
+            var criteria = validation.Criteria!;
 
             var (tenantDb, tenantError) = await CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
@@ -156,19 +180,30 @@ public static class DashboardEndpoints
             var utcTodayStart = utcNow.Date;
             var utcTomorrowStart = utcTodayStart.AddDays(1);
             var isAgent = currentUser.IsAgent;
-            var currentAgentUserId = currentUser.UserId!;
 
-            // 1. Properties summary
-            var propertyQuery = db.Properties
+            // Distinct active property types visible to the caller (independent of date/type filters)
+            var typeDiscoveryQuery = db.Properties
                 .AsNoTracking()
-                .Where(p => p.IsActive);
+                .Where(p => p.IsActive && !string.IsNullOrWhiteSpace(p.PropertyType));
 
             if (isAgent)
             {
-                propertyQuery = propertyQuery.Where(p =>
+                typeDiscoveryQuery = typeDiscoveryQuery.Where(p =>
                     p.ListingStatus == PropertyListingStatuses.Approved ||
                     p.ListingStatus == PropertyListingStatuses.Published);
             }
+
+            var availablePropertyTypes = await typeDiscoveryQuery
+                .Select(p => p.PropertyType)
+                .Distinct()
+                .OrderBy(t => t)
+                .ToListAsync(cancellationToken);
+
+            // 1. Properties summary (responds to Agent assignment [Admin], CreatedAt date range, PropertyType)
+            var propertyQuery = DashboardFilterRules.ApplyPropertyFilters(
+                db.Properties.AsNoTracking(),
+                isAgent,
+                criteria);
 
             var propertyStatusRows = await propertyQuery
                 .GroupBy(p => p.ListingStatus)
@@ -179,31 +214,31 @@ public static class DashboardEndpoints
                 })
                 .ToListAsync(cancellationToken);
 
+            var normalizedPropertyStatuses = propertyStatusRows
+                .GroupBy(x => x.Status, StringComparer.OrdinalIgnoreCase)
+                .Select(g => (Status: g.First().Status, Count: g.Sum(x => x.Count)))
+                .ToList();
+
             var pendingApprovalCount = currentUser.IsAdmin
-                ? (propertyStatusRows
-                    .FirstOrDefault(x => string.Equals(
+                ? normalizedPropertyStatuses
+                    .Where(x => string.Equals(
                         x.Status, PropertyListingStatuses.PendingReview, StringComparison.OrdinalIgnoreCase))
-                    ?.Count ?? 0)
+                    .Sum(x => x.Count)
                 : (int?)null;
 
             var propertiesSummary = new DashboardPropertiesSummary
             {
-                TotalActive = propertyStatusRows.Sum(x => x.Count),
+                TotalActive = normalizedPropertyStatuses.Sum(x => x.Count),
                 ByListingStatus = OrderCategoryCounts(
-                    propertyStatusRows.Select(x => (x.Status, x.Count)),
+                    normalizedPropertyStatuses,
                     PropertyListingStatuses.All),
                 PendingApprovalCount = pendingApprovalCount
             };
 
-            // 2. Leads summary
-            var leadQuery = db.Leads
-                .AsNoTracking()
-                .Where(l => l.IsActive);
-
-            if (isAgent)
-            {
-                leadQuery = leadQuery.Where(l => l.AssignedAgentUserId == currentAgentUserId);
-            }
+            // 2. Leads summary (responds to Agent ownership and CreatedAt date range)
+            var leadQuery = DashboardFilterRules.ApplyLeadFilters(
+                db.Leads.AsNoTracking(),
+                criteria);
 
             var leadGroupRows = await leadQuery
                 .GroupBy(l => new { l.Status, l.LeadType })
@@ -230,55 +265,61 @@ public static class DashboardEndpoints
                     LeadTypes.All)
             };
 
-            // 3. Sales opportunities summary
-            var opportunityQuery = db.SalesOpportunities
-                .AsNoTracking()
-                .Where(so => so.IsActive);
+            // 3. Sales opportunities summary (responds to Agent assignment, business date, linked PropertyType)
+            var opportunityQuery = DashboardFilterRules.ApplyOpportunityFilters(
+                db.SalesOpportunities.AsNoTracking(),
+                criteria);
 
-            if (isAgent)
-            {
-                opportunityQuery = opportunityQuery.Where(so => so.AssignedAgentUserId == currentAgentUserId);
-            }
-
-            var opportunityStageRows = await opportunityQuery
-                .GroupBy(so => so.Stage)
-                .Select(g => new
+            var opportunityRows = await opportunityQuery
+                .Select(so => new
                 {
-                    Stage = g.Key,
-                    Count = g.Count(),
-                    TotalClosedAmount = g.Sum(so => so.ClosedAmount ?? 0m)
+                    so.Stage,
+                    so.ClosedAmount,
+                    AcceptedOfferAmount = so.Offers
+                        .Where(o => o.IsActive && o.Status == OfferStatuses.Accepted)
+                        .OrderByDescending(o => o.RespondedAt ?? o.UpdatedAt ?? o.CreatedAt)
+                        .ThenByDescending(o => o.OfferId)
+                        .Select(o => (decimal?)o.OfferAmount)
+                        .FirstOrDefault()
                 })
                 .ToListAsync(cancellationToken);
 
-            var wonRow = opportunityStageRows.FirstOrDefault(x =>
+            var stageGroups = opportunityRows
+                .GroupBy(x => x.Stage, StringComparer.OrdinalIgnoreCase)
+                .Select(g => new
+                {
+                    Stage = g.First().Stage,
+                    Count = g.Count(),
+                    WonAmount = g.Sum(x =>
+                        string.Equals(x.Stage, SalesOpportunityStages.Won, StringComparison.OrdinalIgnoreCase)
+                            ? (x.ClosedAmount ?? x.AcceptedOfferAmount ?? 0m)
+                            : 0m)
+                })
+                .ToList();
+
+            var wonRow = stageGroups.FirstOrDefault(x =>
                 string.Equals(x.Stage, SalesOpportunityStages.Won, StringComparison.OrdinalIgnoreCase));
-            var lostRow = opportunityStageRows.FirstOrDefault(x =>
+            var lostRow = stageGroups.FirstOrDefault(x =>
                 string.Equals(x.Stage, SalesOpportunityStages.Lost, StringComparison.OrdinalIgnoreCase));
 
             var opportunitiesSummary = new DashboardSalesOpportunitiesSummary
             {
-                TotalActive = opportunityStageRows.Sum(x => x.Count),
+                TotalActive = opportunityRows.Count,
                 ByStage = OrderCategoryCounts(
-                    opportunityStageRows.Select(x => (x.Stage, x.Count)),
+                    stageGroups.Select(x => (x.Stage, x.Count)),
                     SalesOpportunityStages.All),
                 WonCount = wonRow?.Count ?? 0,
                 LostCount = lostRow?.Count ?? 0,
-                WonTotalValue = wonRow?.TotalClosedAmount ?? 0m
+                WonTotalValue = wonRow?.WonAmount ?? 0m
             };
 
-            // 4. Upcoming viewing appointments (top 5)
-            var upcomingQuery = db.ViewingAppointments
-                .AsNoTracking()
-                .Where(va =>
-                    va.Lead.IsActive &&
-                    va.ScheduledStartAt >= utcNow &&
-                    (va.Status == ViewingAppointmentStatuses.Scheduled ||
-                     va.Status == ViewingAppointmentStatuses.Confirmed));
+            // 4. Upcoming viewing appointments (uncapped total count + top 5 preview list)
+            var upcomingQuery = DashboardFilterRules.ApplyUpcomingAppointmentFilters(
+                db.ViewingAppointments.AsNoTracking(),
+                criteria,
+                utcNow);
 
-            if (isAgent)
-            {
-                upcomingQuery = upcomingQuery.Where(va => va.AssignedAgentUserId == currentAgentUserId);
-            }
+            var upcomingAppointmentsTotalCount = await upcomingQuery.CountAsync(cancellationToken);
 
             var upcomingProjections = await upcomingQuery
                 .OrderBy(va => va.ScheduledStartAt)
@@ -295,7 +336,9 @@ public static class DashboardEndpoints
                     PropertyName = va.Property.PropertyName,
                     LeadId = va.LeadId,
                     LeadCode = va.Lead.LeadCode,
-                    LeadFullName = (va.Lead.FirstName + " " + va.Lead.LastName).Trim(),
+                    LeadFirstName = va.Lead.FirstName,
+                    LeadMiddleName = va.Lead.MiddleName,
+                    LeadLastName = va.Lead.LastName,
                     AssignedAgentUserId = va.AssignedAgentUserId
                 })
                 .ToListAsync(cancellationToken);
@@ -312,20 +355,15 @@ public static class DashboardEndpoints
                     PropertyName = va.PropertyName,
                     LeadId = va.LeadId,
                     LeadCode = va.LeadCode,
-                    LeadFullName = va.LeadFullName,
+                    LeadFullName = RealEstate.domain.PersonNameFormatter.FormatFullName(va.LeadFirstName, va.LeadMiddleName, va.LeadLastName),
                     AssignedAgentUserId = va.AssignedAgentUserId
                 })
                 .ToList();
 
-            // 5. Follow-up activities summary
-            var followUpQuery = db.FollowUpActivities
-                .AsNoTracking()
-                .Where(fa => fa.Lead.IsActive);
-
-            if (isAgent)
-            {
-                followUpQuery = followUpQuery.Where(fa => fa.Lead.AssignedAgentUserId == currentAgentUserId);
-            }
+            // 5. Follow-up activities summary (responds to Lead Agent assignment and DueDate range)
+            var followUpQuery = DashboardFilterRules.ApplyFollowUpFilters(
+                db.FollowUpActivities.AsNoTracking(),
+                criteria);
 
             var followUpAgg = await followUpQuery
                 .GroupBy(_ => 1)
@@ -333,7 +371,10 @@ public static class DashboardEndpoints
                 {
                     PendingCount = g.Count(fa => fa.Status == FollowUpStatuses.Pending),
                     OverduePendingCount = g.Count(fa => fa.Status == FollowUpStatuses.Pending && fa.DueDate < utcNow),
-                    DueTodayCount = g.Count(fa => fa.DueDate >= utcTodayStart && fa.DueDate < utcTomorrowStart)
+                    DueTodayCount = g.Count(fa =>
+                        fa.Status == FollowUpStatuses.Pending &&
+                        fa.DueDate >= utcTodayStart &&
+                        fa.DueDate < utcTomorrowStart)
                 })
                 .FirstOrDefaultAsync(cancellationToken);
 
@@ -344,15 +385,10 @@ public static class DashboardEndpoints
                 DueTodayCount = followUpAgg?.DueTodayCount ?? 0
             };
 
-            // 6. Recent customer interactions (top 5)
-            var interactionsQuery = db.CustomerInteractions
-                .AsNoTracking()
-                .Where(ci => ci.Lead.IsActive);
-
-            if (isAgent)
-            {
-                interactionsQuery = interactionsQuery.Where(ci => ci.Lead.AssignedAgentUserId == currentAgentUserId);
-            }
+            // 6. Recent customer interactions (responds to Lead Agent assignment and InteractionDate range)
+            var interactionsQuery = DashboardFilterRules.ApplyInteractionFilters(
+                db.CustomerInteractions.AsNoTracking(),
+                criteria);
 
             var interactionProjections = await interactionsQuery
                 .OrderByDescending(ci => ci.InteractionDate)
@@ -363,7 +399,9 @@ public static class DashboardEndpoints
                     CustomerInteractionId = ci.CustomerInteractionId,
                     LeadId = ci.LeadId,
                     LeadCode = ci.Lead.LeadCode,
-                    LeadFullName = (ci.Lead.FirstName + " " + ci.Lead.LastName).Trim(),
+                    LeadFirstName = ci.Lead.FirstName,
+                    LeadMiddleName = ci.Lead.MiddleName,
+                    LeadLastName = ci.Lead.LastName,
                     InteractionDate = ci.InteractionDate,
                     InteractionType = ci.InteractionType,
                     Subject = ci.Subject,
@@ -377,7 +415,7 @@ public static class DashboardEndpoints
                     CustomerInteractionId = ci.CustomerInteractionId,
                     LeadId = ci.LeadId,
                     LeadCode = ci.LeadCode,
-                    LeadFullName = ci.LeadFullName,
+                    LeadFullName = RealEstate.domain.PersonNameFormatter.FormatFullName(ci.LeadFirstName, ci.LeadMiddleName, ci.LeadLastName),
                     InteractionDate = SpecifyUtc(ci.InteractionDate),
                     InteractionType = ci.InteractionType,
                     Subject = ci.Subject,
@@ -392,37 +430,24 @@ public static class DashboardEndpoints
                 Leads = leadsSummary,
                 SalesOpportunities = opportunitiesSummary,
                 UpcomingAppointments = upcomingAppointments,
+                UpcomingAppointmentsTotalCount = upcomingAppointmentsTotalCount,
                 FollowUpSummary = followUpSummary,
-                RecentInteractions = recentInteractions
+                RecentInteractions = recentInteractions,
+                AvailablePropertyTypes = availablePropertyTypes,
+                AppliedFilters = new DashboardAppliedFiltersResponse
+                {
+                    DateFrom = criteria.DateFrom,
+                    DateTo = criteria.DateTo,
+                    AssignedAgentUserId = criteria.EffectiveAgentUserId,
+                    PropertyType = criteria.PropertyType,
+                    Scope = isAgent ? "Agent" : "Company",
+                }
             };
 
             return Results.Ok(response);
         });
 
         return app;
-    }
-
-    private static IResult? VerifyCompanyMemberAccess(
-        IAuthenticatedUserAccessor currentUser,
-        int routeCompanyId)
-    {
-        if (currentUser is null ||
-            !currentUser.IsAuthenticated ||
-            string.IsNullOrWhiteSpace(currentUser.UserId) ||
-            !currentUser.CompanyId.HasValue ||
-            (!currentUser.IsAdmin && !currentUser.IsAgent))
-        {
-            return Results.Unauthorized();
-        }
-
-        if (currentUser.CompanyId.Value != routeCompanyId)
-        {
-            return Results.Json(
-                new { message = "Forbidden: you do not have permission to access resources belonging to another company." },
-                statusCode: StatusCodes.Status403Forbidden);
-        }
-
-        return null;
     }
 
     private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(

@@ -106,6 +106,9 @@ namespace RealEstate.infrastructure.data
                     .HasMaxLength(100)
                     .IsRequired();
 
+                entity.Property(x => x.MiddleName)
+                    .HasMaxLength(100);
+
                 entity.Property(x => x.LastName)
                     .HasMaxLength(100)
                     .IsRequired();

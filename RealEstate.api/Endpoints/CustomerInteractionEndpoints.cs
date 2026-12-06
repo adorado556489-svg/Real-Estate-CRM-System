@@ -3,6 +3,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -86,6 +87,7 @@ public static class CustomerInteractionEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -175,6 +177,28 @@ public static class CustomerInteractionEndpoints
 
                 db.CustomerInteractions.Add(interaction);
                 await db.SaveChangesAsync(ct);
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.CustomerInteractionCreated,
+                        AuditEntityTypes.CustomerInteraction,
+                        interaction.CustomerInteractionId.ToString(),
+                        $"{interaction.InteractionType} — {interaction.Subject}",
+                        $"Logged {interaction.InteractionType} interaction for Lead #{leadId}: '{interaction.Subject}'.",
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["LeadId"] = interaction.LeadId,
+                            ["InteractionType"] = interaction.InteractionType,
+                            ["InteractionDate"] = interaction.InteractionDate,
+                            ["Subject"] = interaction.Subject,
+                            ["Notes"] = interaction.Notes,
+                            ["Outcome"] = interaction.Outcome,
+                        }),
+                    ct);
+                await db.SaveChangesAsync(ct);
+
                 await transaction.CommitAsync(ct);
 
                 return Results.Created(
@@ -300,6 +324,7 @@ public static class CustomerInteractionEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -381,12 +406,41 @@ public static class CustomerInteractionEndpoints
                     });
                 }
 
+                var oldSnapshot = new Dictionary<string, object?>
+                {
+                    ["InteractionType"] = interaction.InteractionType,
+                    ["InteractionDate"] = interaction.InteractionDate,
+                    ["Subject"] = interaction.Subject,
+                    ["Notes"] = interaction.Notes,
+                    ["Outcome"] = interaction.Outcome,
+                };
+
                 // CustomerInteractionId, LeadId, RecordedByUserId, and CreatedAt remain unchanged.
                 interaction.InteractionType = input!.InteractionType;
                 interaction.InteractionDate = input.InteractionDate;
                 interaction.Subject = input.Subject;
                 interaction.Notes = input.Notes;
                 interaction.Outcome = input.Outcome;
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.CustomerInteractionUpdated,
+                        AuditEntityTypes.CustomerInteraction,
+                        interaction.CustomerInteractionId.ToString(),
+                        $"{interaction.InteractionType} — {interaction.Subject}",
+                        $"Updated customer interaction #{interaction.CustomerInteractionId} for Lead #{leadId}.",
+                        OldValues: oldSnapshot,
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["InteractionType"] = interaction.InteractionType,
+                            ["InteractionDate"] = interaction.InteractionDate,
+                            ["Subject"] = interaction.Subject,
+                            ["Notes"] = interaction.Notes,
+                            ["Outcome"] = interaction.Outcome,
+                        }),
+                    ct);
 
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
@@ -404,6 +458,7 @@ public static class CustomerInteractionEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -464,7 +519,28 @@ public static class CustomerInteractionEndpoints
                     });
                 }
 
+                var oldSnapshot = new Dictionary<string, object?>
+                {
+                    ["LeadId"] = interaction.LeadId,
+                    ["InteractionType"] = interaction.InteractionType,
+                    ["InteractionDate"] = interaction.InteractionDate,
+                    ["Subject"] = interaction.Subject,
+                    ["Notes"] = interaction.Notes,
+                    ["Outcome"] = interaction.Outcome,
+                };
+
                 db.CustomerInteractions.Remove(interaction);
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.CustomerInteractionDeleted,
+                        AuditEntityTypes.CustomerInteraction,
+                        interaction.CustomerInteractionId.ToString(),
+                        $"{interaction.InteractionType} — {interaction.Subject}",
+                        $"Deleted customer interaction #{interaction.CustomerInteractionId} for Lead #{leadId}.",
+                        OldValues: oldSnapshot),
+                    ct);
                 await db.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
 

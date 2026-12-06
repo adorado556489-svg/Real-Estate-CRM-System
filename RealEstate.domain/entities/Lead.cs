@@ -13,6 +13,8 @@ namespace RealEstate.domain.entities
 
         public string FirstName { get; set; } = string.Empty;
 
+        public string? MiddleName { get; set; }
+
         public string LastName { get; set; } = string.Empty;
 
         public string? Email { get; set; }
@@ -47,6 +49,8 @@ namespace RealEstate.domain.entities
         public ICollection<ViewingAppointment> ViewingAppointments { get; set; } = new List<ViewingAppointment>();
 
         public ICollection<SalesOpportunity> SalesOpportunities { get; set; } = new List<SalesOpportunity>();
+
+        public Customer? Customer { get; set; }
     }
 
     public static class LeadTypes

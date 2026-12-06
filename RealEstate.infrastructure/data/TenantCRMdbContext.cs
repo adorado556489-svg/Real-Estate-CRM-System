@@ -12,6 +12,8 @@ namespace RealEstate.infrastructure.data
 
         public DbSet<Lead> Leads => Set<Lead>();
 
+        public DbSet<Customer> Customers => Set<Customer>();
+
         public DbSet<BuyerInquiry> BuyerInquiries => Set<BuyerInquiry>();
 
         public DbSet<PropertySubmission> PropertySubmissions => Set<PropertySubmission>();
@@ -25,6 +27,16 @@ namespace RealEstate.infrastructure.data
         public DbSet<SalesOpportunity> SalesOpportunities => Set<SalesOpportunity>();
 
         public DbSet<Offer> Offers => Set<Offer>();
+
+        public DbSet<CustomerPayment> CustomerPayments => Set<CustomerPayment>();
+
+        public DbSet<CommissionRule> CommissionRules => Set<CommissionRule>();
+
+        public DbSet<AgentCommission> AgentCommissions => Set<AgentCommission>();
+
+        public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+        public DbSet<RecordCodeSequence> RecordCodeSequences => Set<RecordCodeSequence>();
 
         public TenantCRMdbContext(
             DbContextOptions<TenantCRMdbContext> options)
@@ -111,6 +123,9 @@ namespace RealEstate.infrastructure.data
                     .HasMaxLength(100)
                     .IsRequired();
 
+                entity.Property(x => x.MiddleName)
+                    .HasMaxLength(100);
+
                 entity.Property(x => x.LastName)
                     .HasMaxLength(100)
                     .IsRequired();
@@ -154,9 +169,99 @@ namespace RealEstate.infrastructure.data
                 });
             });
 
+            builder.Entity<Customer>(entity =>
+            {
+                entity.HasKey(x => x.CustomerId);
+
+                entity.Property(x => x.CustomerCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.CustomerType)
+                    .HasMaxLength(20)
+                    .IsRequired();
+
+                entity.Property(x => x.FirstName)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.MiddleName)
+                    .HasMaxLength(100);
+
+                entity.Property(x => x.LastName)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.Email)
+                    .HasMaxLength(256);
+
+                entity.Property(x => x.PhoneNumber)
+                    .HasMaxLength(30);
+
+                entity.Property(x => x.Notes)
+                    .HasMaxLength(1000);
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.AssignedAgentUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.ConvertedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.Status)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(CustomerStatuses.Active);
+
+                entity.HasOne(x => x.Lead)
+                    .WithOne(x => x.Customer)
+                    .HasForeignKey<Customer>(x => x.LeadId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => x.LeadId)
+                    .IsUnique()
+                    .HasDatabaseName("UX_Customers_LeadId");
+
+                entity.HasIndex(x => x.CustomerCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_Customers_CustomerCode");
+
+                entity.HasIndex(x => x.AssignedAgentUserId);
+
+                entity.HasIndex(x => new { x.CustomerType, x.Status });
+
+                entity.HasIndex(x => x.ConvertedAt);
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_Customers_CustomerType",
+                        "[CustomerType] IN (N'Buyer', N'Seller')");
+
+                    t.HasCheckConstraint(
+                        "CK_Customers_Status",
+                        "[Status] IN (N'Active', N'Inactive')");
+
+                    t.HasCheckConstraint(
+                        "CK_Customers_AssignedAgentUserId_NotBlank",
+                        "LEN(LTRIM(RTRIM([AssignedAgentUserId]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_Customers_ConvertedByUserId_NotBlank",
+                        "LEN(LTRIM(RTRIM([ConvertedByUserId]))) > 0");
+                });
+            });
+
             builder.Entity<BuyerInquiry>(entity =>
             {
                 entity.HasKey(x => x.BuyerInquiryId);
+
+                entity.Property(x => x.InquiryCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
 
                 entity.Property(x => x.PreferredPropertyType)
                     .HasMaxLength(50);
@@ -183,11 +288,26 @@ namespace RealEstate.infrastructure.data
                     .WithMany()
                     .HasForeignKey(x => x.PropertyId)
                     .OnDelete(DeleteBehavior.SetNull);
+
+                entity.HasIndex(x => x.InquiryCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_BuyerInquiries_InquiryCode");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_BuyerInquiries_InquiryCode_NotBlank",
+                        "LEN(LTRIM(RTRIM([InquiryCode]))) > 0");
+                });
             });
 
             builder.Entity<PropertySubmission>(entity =>
             {
                 entity.HasKey(x => x.PropertySubmissionId);
+
+                entity.Property(x => x.SubmissionCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
 
                 entity.Property(x => x.PropertyName)
                     .HasMaxLength(200)
@@ -216,10 +336,18 @@ namespace RealEstate.infrastructure.data
                     .HasForeignKey(x => x.LeadId)
                     .OnDelete(DeleteBehavior.Cascade);
 
+                entity.HasIndex(x => x.SubmissionCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_PropertySubmissions_SubmissionCode");
+
                 entity.HasIndex(x => x.Status);
 
                 entity.ToTable(t =>
                 {
+                    t.HasCheckConstraint(
+                        "CK_PropertySubmissions_SubmissionCode_NotBlank",
+                        "LEN(LTRIM(RTRIM([SubmissionCode]))) > 0");
+
                     t.HasCheckConstraint(
                         "CK_PropertySubmissions_Status",
                         "[Status] IN (N'Pending', N'Accepted', N'Rejected')");
@@ -303,6 +431,10 @@ namespace RealEstate.infrastructure.data
             {
                 entity.HasKey(x => x.ViewingAppointmentId);
 
+                entity.Property(x => x.AppointmentCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
                 // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
                 entity.Property(x => x.AssignedAgentUserId)
                     .HasMaxLength(450)
@@ -332,6 +464,10 @@ namespace RealEstate.infrastructure.data
                     .HasForeignKey(x => x.LeadId)
                     .OnDelete(DeleteBehavior.Restrict);
 
+                entity.HasIndex(x => x.AppointmentCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_ViewingAppointments_AppointmentCode");
+
                 // Supports agent schedule lookups and double-booking conflict checks.
                 entity.HasIndex(x => new { x.AssignedAgentUserId, x.ScheduledStartAt, x.ScheduledEndAt });
 
@@ -344,6 +480,10 @@ namespace RealEstate.infrastructure.data
 
                 entity.ToTable(t =>
                 {
+                    t.HasCheckConstraint(
+                        "CK_ViewingAppointments_AppointmentCode_NotBlank",
+                        "LEN(LTRIM(RTRIM([AppointmentCode]))) > 0");
+
                     t.HasCheckConstraint(
                         "CK_ViewingAppointments_Status",
                         "[Status] IN (N'Scheduled', N'Confirmed', N'Completed', N'Cancelled', N'NoShow')");
@@ -456,6 +596,10 @@ namespace RealEstate.infrastructure.data
             {
                 entity.HasKey(x => x.OfferId);
 
+                entity.Property(x => x.OfferCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
                 entity.Property(x => x.OfferAmount)
                     .HasPrecision(18, 2);
 
@@ -487,6 +631,10 @@ namespace RealEstate.infrastructure.data
                     .HasForeignKey(x => x.SalesOpportunityId)
                     .OnDelete(DeleteBehavior.Restrict);
 
+                entity.HasIndex(x => x.OfferCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_Offers_OfferCode");
+
                 entity.HasIndex(x => new { x.SalesOpportunityId, x.CreatedAt })
                     .HasDatabaseName("IX_Offers_SalesOpportunityId_CreatedAt");
 
@@ -505,6 +653,10 @@ namespace RealEstate.infrastructure.data
 
                 entity.ToTable(t =>
                 {
+                    t.HasCheckConstraint(
+                        "CK_Offers_OfferCode_NotBlank",
+                        "LEN(LTRIM(RTRIM([OfferCode]))) > 0");
+
                     t.HasCheckConstraint(
                         "CK_Offers_Status",
                         "[Status] IN (N'Draft', N'Submitted', N'Accepted', N'Rejected', N'Withdrawn', N'Expired')");
@@ -528,6 +680,468 @@ namespace RealEstate.infrastructure.data
                     t.HasCheckConstraint(
                         "CK_Offers_WithdrawalTimestamp",
                         "([Status] = N'Withdrawn' AND [WithdrawnAt] IS NOT NULL) OR ([Status] <> N'Withdrawn' AND [WithdrawnAt] IS NULL)");
+                });
+            });
+
+            builder.Entity<CustomerPayment>(entity =>
+            {
+                entity.HasKey(x => x.CustomerPaymentId);
+
+                entity.Property(x => x.PaymentCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.Amount)
+                    .HasPrecision(18, 2);
+
+                entity.Property(x => x.PaymentDate)
+                    .HasColumnType("date");
+
+                entity.Property(x => x.PaymentType)
+                    .HasMaxLength(30)
+                    .IsRequired();
+
+                entity.Property(x => x.PaymentMethod)
+                    .HasMaxLength(30)
+                    .IsRequired();
+
+                entity.Property(x => x.ReferenceNumber)
+                    .HasMaxLength(100);
+
+                entity.Property(x => x.IdempotencyKey)
+                    .HasMaxLength(64);
+
+                entity.Property(x => x.Status)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(CustomerPaymentStatuses.Completed);
+
+                entity.Property(x => x.StatusReason)
+                    .HasMaxLength(500);
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.AssignedAgentUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.RecordedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.ReversedByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.Notes)
+                    .HasMaxLength(1000);
+
+                entity.HasOne(x => x.Customer)
+                    .WithMany(x => x.Payments)
+                    .HasForeignKey(x => x.CustomerId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasOne(x => x.SalesOpportunity)
+                    .WithMany(x => x.Payments)
+                    .HasForeignKey(x => x.SalesOpportunityId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasOne(x => x.Offer)
+                    .WithMany(x => x.Payments)
+                    .HasForeignKey(x => x.OfferId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => x.PaymentCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerPayments_PaymentCode");
+
+                entity.HasIndex(x => x.IdempotencyKey)
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerPayments_IdempotencyKey")
+                    .HasFilter("[IdempotencyKey] IS NOT NULL");
+
+                entity.HasIndex(x => new { x.PaymentMethod, x.ReferenceNumber })
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerPayments_Method_Reference_Completed")
+                    .HasFilter("[ReferenceNumber] IS NOT NULL AND [Status] = N'Completed'");
+
+                entity.HasIndex(x => new { x.CustomerId, x.PaymentDate })
+                    .HasDatabaseName("IX_CustomerPayments_CustomerId_PaymentDate");
+
+                entity.HasIndex(x => new { x.SalesOpportunityId, x.Status })
+                    .HasDatabaseName("IX_CustomerPayments_SalesOpportunityId_Status");
+
+                entity.HasIndex(x => x.OfferId)
+                    .HasDatabaseName("IX_CustomerPayments_OfferId");
+
+                entity.HasIndex(x => new { x.AssignedAgentUserId, x.PaymentDate })
+                    .HasDatabaseName("IX_CustomerPayments_AssignedAgentUserId_PaymentDate");
+
+                entity.HasIndex(x => new { x.Status, x.PaymentDate })
+                    .HasDatabaseName("IX_CustomerPayments_Status_PaymentDate");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_CustomerPayments_Amount",
+                        "[Amount] > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerPayments_PaymentCode_NotBlank",
+                        "LEN(LTRIM(RTRIM([PaymentCode]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerPayments_Status",
+                        "[Status] IN (N'Completed', N'Voided', N'Refunded')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerPayments_PaymentType",
+                        "[PaymentType] IN (N'ReservationFee', N'EarnestMoney', N'DownPayment', N'Installment', N'ClosingBalance', N'FullPayment', N'FinancingDisbursement', N'Other')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerPayments_PaymentMethod",
+                        "[PaymentMethod] IN (N'Cash', N'BankTransfer', N'Check', N'CreditCard', N'OnlinePayment', N'Other')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerPayments_AssignedAgentUserId_NotBlank",
+                        "LEN(LTRIM(RTRIM([AssignedAgentUserId]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerPayments_RecordedByUserId_NotBlank",
+                        "LEN(LTRIM(RTRIM([RecordedByUserId]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerPayments_ReversalAudit",
+                        "([Status] = N'Completed' AND [ReversedAt] IS NULL AND [ReversedByUserId] IS NULL AND [StatusReason] IS NULL) OR ([Status] IN (N'Voided', N'Refunded') AND [ReversedAt] IS NOT NULL AND [ReversedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([ReversedByUserId]))) > 0 AND [StatusReason] IS NOT NULL AND LEN(LTRIM(RTRIM([StatusReason]))) > 0)");
+                });
+            });
+
+            builder.Entity<CommissionRule>(entity =>
+            {
+                entity.HasKey(x => x.CommissionRuleId);
+
+                entity.Property(x => x.RuleCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.Name)
+                    .HasMaxLength(150)
+                    .IsRequired();
+
+                entity.Property(x => x.Description)
+                    .HasMaxLength(500);
+
+                entity.Property(x => x.CalculationType)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(CommissionCalculationTypes.Percentage);
+
+                entity.Property(x => x.RatePercent)
+                    .HasPrecision(7, 4);
+
+                entity.Property(x => x.IsActive)
+                    .HasDefaultValue(true)
+                    .ValueGeneratedNever();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.CreatedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.UpdatedByUserId)
+                    .HasMaxLength(450);
+
+                entity.HasIndex(x => x.RuleCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_CommissionRules_RuleCode");
+
+                // Guarantees at most one active company-wide default commission rule at any time.
+                entity.HasIndex(x => x.IsActive)
+                    .IsUnique()
+                    .HasDatabaseName("UX_CommissionRules_SingleActive")
+                    .HasFilter("[IsActive] = 1");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_CommissionRules_RuleCode_NotBlank",
+                        "LEN(LTRIM(RTRIM([RuleCode]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CommissionRules_Name_NotBlank",
+                        "LEN(LTRIM(RTRIM([Name]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CommissionRules_CalculationType",
+                        "[CalculationType] IN (N'Percentage')");
+
+                    t.HasCheckConstraint(
+                        "CK_CommissionRules_RatePercent",
+                        "[RatePercent] > 0 AND [RatePercent] <= 100");
+
+                    t.HasCheckConstraint(
+                        "CK_CommissionRules_CreatedByUserId_NotBlank",
+                        "LEN(LTRIM(RTRIM([CreatedByUserId]))) > 0");
+                });
+            });
+
+            builder.Entity<AgentCommission>(entity =>
+            {
+                entity.HasKey(x => x.AgentCommissionId);
+
+                entity.Property(x => x.CommissionCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.CreditedAgentUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.AppliedRuleCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.AppliedRuleName)
+                    .HasMaxLength(150)
+                    .IsRequired();
+
+                entity.Property(x => x.AppliedCalculationType)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(CommissionCalculationTypes.Percentage);
+
+                entity.Property(x => x.AppliedRatePercent)
+                    .HasPrecision(7, 4);
+
+                entity.Property(x => x.BasisAmount)
+                    .HasPrecision(18, 2);
+
+                entity.Property(x => x.CommissionAmount)
+                    .HasPrecision(18, 2);
+
+                entity.Property(x => x.Status)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(AgentCommissionStatuses.Pending);
+
+                entity.Property(x => x.EarnedDate)
+                    .HasColumnType("date");
+
+                entity.Property(x => x.IdempotencyKey)
+                    .HasMaxLength(64);
+
+                entity.Property(x => x.Notes)
+                    .HasMaxLength(1000);
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.CreatedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.ApprovedByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.PaidByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.PayoutDate)
+                    .HasColumnType("date");
+
+                entity.Property(x => x.PayoutMethod)
+                    .HasMaxLength(30);
+
+                entity.Property(x => x.PayoutReference)
+                    .HasMaxLength(100);
+
+                entity.Property(x => x.CancelledByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.CancellationReason)
+                    .HasMaxLength(500);
+
+                entity.HasOne(x => x.SalesOpportunity)
+                    .WithMany()
+                    .HasForeignKey(x => x.SalesOpportunityId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasOne(x => x.Offer)
+                    .WithMany()
+                    .HasForeignKey(x => x.OfferId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasOne(x => x.CommissionRule)
+                    .WithMany()
+                    .HasForeignKey(x => x.CommissionRuleId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => x.CommissionCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_AgentCommissions_CommissionCode");
+
+                // Guarantees at most one active (Pending, Approved, or Paid) commission per Won opportunity,
+                // while allowing re-creation if a prior Pending or Approved record was Cancelled.
+                entity.HasIndex(x => x.SalesOpportunityId)
+                    .IsUnique()
+                    .HasDatabaseName("UX_AgentCommissions_SalesOpportunity_Active")
+                    .HasFilter("[Status] IN (N'Pending', N'Approved', N'Paid')");
+
+                entity.HasIndex(x => x.IdempotencyKey)
+                    .IsUnique()
+                    .HasDatabaseName("UX_AgentCommissions_IdempotencyKey")
+                    .HasFilter("[IdempotencyKey] IS NOT NULL");
+
+                entity.HasIndex(x => new { x.CreditedAgentUserId, x.Status, x.EarnedDate })
+                    .HasDatabaseName("IX_AgentCommissions_CreditedAgentUserId_Status_EarnedDate");
+
+                entity.HasIndex(x => new { x.Status, x.EarnedDate })
+                    .HasDatabaseName("IX_AgentCommissions_Status_EarnedDate");
+
+                entity.HasIndex(x => x.OfferId)
+                    .HasDatabaseName("IX_AgentCommissions_OfferId");
+
+                entity.HasIndex(x => x.CommissionRuleId)
+                    .HasDatabaseName("IX_AgentCommissions_CommissionRuleId");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_AgentCommissions_Status",
+                        "[Status] IN (N'Pending', N'Approved', N'Paid', N'Cancelled')");
+
+                    t.HasCheckConstraint(
+                        "CK_AgentCommissions_AppliedCalculationType",
+                        "[AppliedCalculationType] IN (N'Percentage')");
+
+                    t.HasCheckConstraint(
+                        "CK_AgentCommissions_AppliedRatePercent",
+                        "[AppliedRatePercent] > 0 AND [AppliedRatePercent] <= 100");
+
+                    t.HasCheckConstraint(
+                        "CK_AgentCommissions_BasisAmount",
+                        "[BasisAmount] > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_AgentCommissions_CommissionAmount",
+                        "[CommissionAmount] >= 0");
+
+                    t.HasCheckConstraint(
+                        "CK_AgentCommissions_PayoutMethod",
+                        "[PayoutMethod] IS NULL OR [PayoutMethod] IN (N'BankTransfer', N'Check', N'Cash', N'OnlinePayment', N'Other')");
+
+                    t.HasCheckConstraint(
+                        "CK_AgentCommissions_RequiredStrings_NotBlank",
+                        "LEN(LTRIM(RTRIM([CommissionCode]))) > 0 AND LEN(LTRIM(RTRIM([AppliedRuleCode]))) > 0 AND LEN(LTRIM(RTRIM([AppliedRuleName]))) > 0 AND LEN(LTRIM(RTRIM([CreditedAgentUserId]))) > 0 AND LEN(LTRIM(RTRIM([CreatedByUserId]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_AgentCommissions_StatusAudit",
+                        "([Status] = N'Pending' AND [ApprovedAt] IS NULL AND [ApprovedByUserId] IS NULL AND [PaidAt] IS NULL AND [PaidByUserId] IS NULL AND [PayoutDate] IS NULL AND [PayoutMethod] IS NULL AND [PayoutReference] IS NULL AND [CancelledAt] IS NULL AND [CancelledByUserId] IS NULL AND [CancellationReason] IS NULL) OR " +
+                        "([Status] = N'Approved' AND [ApprovedAt] IS NOT NULL AND [ApprovedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([ApprovedByUserId]))) > 0 AND [PaidAt] IS NULL AND [PaidByUserId] IS NULL AND [PayoutDate] IS NULL AND [PayoutMethod] IS NULL AND [PayoutReference] IS NULL AND [CancelledAt] IS NULL AND [CancelledByUserId] IS NULL AND [CancellationReason] IS NULL) OR " +
+                        "([Status] = N'Paid' AND [ApprovedAt] IS NOT NULL AND [ApprovedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([ApprovedByUserId]))) > 0 AND [PaidAt] IS NOT NULL AND [PaidByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([PaidByUserId]))) > 0 AND [PayoutDate] IS NOT NULL AND [PayoutDate] >= [EarnedDate] AND [PayoutMethod] IS NOT NULL AND [CancelledAt] IS NULL AND [CancelledByUserId] IS NULL AND [CancellationReason] IS NULL) OR " +
+                        "([Status] = N'Cancelled' AND [CancelledAt] IS NOT NULL AND [CancelledByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([CancelledByUserId]))) > 0 AND [CancellationReason] IS NOT NULL AND LEN(LTRIM(RTRIM([CancellationReason]))) > 0 AND [PaidAt] IS NULL AND [PaidByUserId] IS NULL AND [PayoutDate] IS NULL AND [PayoutMethod] IS NULL AND [PayoutReference] IS NULL AND (([ApprovedAt] IS NULL AND [ApprovedByUserId] IS NULL) OR ([ApprovedAt] IS NOT NULL AND [ApprovedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([ApprovedByUserId]))) > 0)))");
+                });
+            });
+
+            builder.Entity<AuditLog>(entity =>
+            {
+                entity.HasKey(x => x.AuditLogId);
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.ActorUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.ActorDisplayName)
+                    .HasMaxLength(256)
+                    .IsRequired();
+
+                entity.Property(x => x.ActorEmail)
+                    .HasMaxLength(256);
+
+                entity.Property(x => x.ActorRole)
+                    .HasMaxLength(50);
+
+                entity.Property(x => x.Action)
+                    .HasMaxLength(60)
+                    .IsRequired();
+
+                entity.Property(x => x.EntityType)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.EntityId)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.EntityDisplayLabel)
+                    .HasMaxLength(200);
+
+                entity.Property(x => x.Description)
+                    .HasMaxLength(500)
+                    .IsRequired();
+
+                entity.Property(x => x.OldValues)
+                    .HasColumnType("nvarchar(max)");
+
+                entity.Property(x => x.NewValues)
+                    .HasColumnType("nvarchar(max)");
+
+                entity.Property(x => x.CreatedAtUtc)
+                    .IsRequired();
+
+                entity.HasIndex(x => x.CreatedAtUtc)
+                    .HasDatabaseName("IX_AuditLogs_CreatedAtUtc");
+
+                entity.HasIndex(x => new { x.EntityType, x.CreatedAtUtc })
+                    .HasDatabaseName("IX_AuditLogs_EntityType_CreatedAtUtc");
+
+                entity.HasIndex(x => new { x.Action, x.CreatedAtUtc })
+                    .HasDatabaseName("IX_AuditLogs_Action_CreatedAtUtc");
+
+                entity.HasIndex(x => new { x.ActorUserId, x.CreatedAtUtc })
+                    .HasDatabaseName("IX_AuditLogs_ActorUserId_CreatedAtUtc");
+
+                entity.HasIndex(x => new { x.EntityType, x.EntityId })
+                    .HasDatabaseName("IX_AuditLogs_EntityType_EntityId");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_AuditLogs_RequiredStrings_NotBlank",
+                        "LEN(LTRIM(RTRIM([ActorUserId]))) > 0 AND LEN(LTRIM(RTRIM([ActorDisplayName]))) > 0 AND LEN(LTRIM(RTRIM([Action]))) > 0 AND LEN(LTRIM(RTRIM([EntityType]))) > 0 AND LEN(LTRIM(RTRIM([EntityId]))) > 0 AND LEN(LTRIM(RTRIM([Description]))) > 0");
+                });
+            });
+
+            builder.Entity<RecordCodeSequence>(entity =>
+            {
+                entity.HasKey(x => new { x.CompanyId, x.ModulePrefix, x.SequenceYear });
+
+                entity.Property(x => x.ModulePrefix)
+                    .HasMaxLength(20)
+                    .IsRequired();
+
+                entity.Property(x => x.UpdatedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_RecordCodeSequences_CompanyId_Positive",
+                        "[CompanyId] > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_RecordCodeSequences_ModulePrefix_NotBlank",
+                        "LEN(LTRIM(RTRIM([ModulePrefix]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_RecordCodeSequences_SequenceYear_Range",
+                        "[SequenceYear] >= 2000 AND [SequenceYear] <= 9999");
+
+                    t.HasCheckConstraint(
+                        "CK_RecordCodeSequences_LastNumber_NonNegative",
+                        "[LastNumber] >= 0");
                 });
             });
         }

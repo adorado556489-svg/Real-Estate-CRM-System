@@ -5,6 +5,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -95,7 +96,6 @@ public static class PropertyEndpoints
 
     private sealed class ValidatedPropertyInput
     {
-        public required string PropertyCode { get; init; }
         public required string PropertyName { get; init; }
         public required string PropertyType { get; init; }
         public required string Address { get; init; }
@@ -118,6 +118,8 @@ public static class PropertyEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IRecordCodeGenerator recordCodeGenerator,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -140,7 +142,6 @@ public static class PropertyEndpoints
             }
 
             var (input, errors) = ValidatePropertyInput(
-                request.PropertyCode,
                 request.PropertyName,
                 request.PropertyType,
                 request.Address,
@@ -181,22 +182,15 @@ public static class PropertyEndpoints
                 db,
                 async (transaction, ct) =>
                 {
-                    var codeExists = await db.Properties
-                        .AsNoTracking()
-                        .AnyAsync(p => p.PropertyCode == input.PropertyCode, ct);
-
-                    if (codeExists)
-                    {
-                        await transaction.RollbackAsync(ct);
-                        return Results.Conflict(new
-                        {
-                            message = $"A property with PropertyCode '{input.PropertyCode}' already exists."
-                        });
-                    }
+                    var propertyCode = await recordCodeGenerator.GenerateNextCodeAsync(
+                        db,
+                        currentUser.CompanyId!.Value,
+                        RecordCodePrefixes.Property,
+                        ct);
 
                     var property = new Property
                     {
-                        PropertyCode = input.PropertyCode,
+                        PropertyCode = propertyCode,
                         PropertyName = input.PropertyName,
                         PropertyType = input.PropertyType,
                         Address = input.Address,
@@ -221,9 +215,32 @@ public static class PropertyEndpoints
 
                         return Results.Conflict(new
                         {
-                            message = $"A property with PropertyCode '{input.PropertyCode}' already exists."
+                            message = $"A property with PropertyCode '{property.PropertyCode}' already exists."
                         });
                     }
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertyCreated,
+                            AuditEntityTypes.Property,
+                            property.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Created property listing '{property.PropertyCode} — {property.PropertyName}'.",
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["PropertyCode"] = property.PropertyCode,
+                                ["PropertyName"] = property.PropertyName,
+                                ["PropertyType"] = property.PropertyType,
+                                ["Address"] = property.Address,
+                                ["Price"] = property.Price,
+                                ["Description"] = property.Description,
+                                ["AssignedAgentUserId"] = property.AssignedAgentUserId,
+                                ["ListingStatus"] = property.ListingStatus,
+                            }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
 
                     var response = ToResponse(property);
                     var location =
@@ -398,6 +415,7 @@ public static class PropertyEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -420,7 +438,6 @@ public static class PropertyEndpoints
             }
 
             var (input, errors) = ValidatePropertyInput(
-                request.PropertyCode,
                 request.PropertyName,
                 request.PropertyType,
                 request.Address,
@@ -520,20 +537,19 @@ public static class PropertyEndpoints
                         }
                     }
 
-                    var codeUsedByAnotherProperty = await db.Properties
-                        .AsNoTracking()
-                        .AnyAsync(p => p.PropertyCode == input.PropertyCode && p.PropertyId != propertyId, ct);
-
-                    if (codeUsedByAnotherProperty)
+                    var oldSnapshot = new Dictionary<string, object?>
                     {
-                        await transaction.RollbackAsync(ct);
-                        return Results.Conflict(new
-                        {
-                            message = $"A property with PropertyCode '{input.PropertyCode}' already exists."
-                        });
-                    }
+                        ["PropertyCode"] = property.PropertyCode,
+                        ["PropertyName"] = property.PropertyName,
+                        ["PropertyType"] = property.PropertyType,
+                        ["Address"] = property.Address,
+                        ["Price"] = property.Price,
+                        ["Description"] = property.Description,
+                        ["AssignedAgentUserId"] = property.AssignedAgentUserId,
+                        ["ListingStatus"] = property.ListingStatus,
+                    };
 
-                    property.PropertyCode = input.PropertyCode;
+                    // PropertyCode is immutable once generated.
                     property.PropertyName = input.PropertyName;
                     property.PropertyType = input.PropertyType;
                     property.Address = input.Address;
@@ -568,9 +584,35 @@ public static class PropertyEndpoints
 
                         return Results.Conflict(new
                         {
-                            message = $"A property with PropertyCode '{input.PropertyCode}' already exists."
+                            message = $"Unable to save changes to property listing '{property.PropertyCode}' due to a database constraint conflict."
                         });
                     }
+
+                    var newSnapshot = new Dictionary<string, object?>
+                    {
+                        ["PropertyCode"] = property.PropertyCode,
+                        ["PropertyName"] = property.PropertyName,
+                        ["PropertyType"] = property.PropertyType,
+                        ["Address"] = property.Address,
+                        ["Price"] = property.Price,
+                        ["Description"] = property.Description,
+                        ["AssignedAgentUserId"] = property.AssignedAgentUserId,
+                        ["ListingStatus"] = property.ListingStatus,
+                    };
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertyUpdated,
+                            AuditEntityTypes.Property,
+                            property.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Updated property listing '{property.PropertyCode} — {property.PropertyName}'.",
+                            OldValues: oldSnapshot,
+                            NewValues: newSnapshot),
+                        ct);
+                    await db.SaveChangesAsync(ct);
 
                     var response = ToResponse(property);
                     await transaction.CommitAsync(ct);
@@ -587,6 +629,7 @@ public static class PropertyEndpoints
             int propertyId,
             IAuthenticatedUserAccessor currentUser,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -651,6 +694,7 @@ public static class PropertyEndpoints
                         });
                     }
 
+                    var previousStatus = property.ListingStatus;
                     var now = DateTime.UtcNow;
                     property.ListingStatus = PropertyListingStatuses.PendingReview;
                     property.SubmittedForReviewAt = now;
@@ -662,6 +706,19 @@ public static class PropertyEndpoints
                     property.RejectionReason = null;
 
                     property.UpdatedAt = now;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertySubmittedForReview,
+                            AuditEntityTypes.Property,
+                            property.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Submitted property '{property.PropertyCode}' for review.",
+                            OldValues: new Dictionary<string, object?> { ["ListingStatus"] = previousStatus },
+                            NewValues: new Dictionary<string, object?> { ["ListingStatus"] = property.ListingStatus }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -682,6 +739,7 @@ public static class PropertyEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -774,6 +832,7 @@ public static class PropertyEndpoints
                         });
                     }
 
+                    var oldStatus = property.ListingStatus;
                     var now = DateTime.UtcNow;
                     property.ListingStatus = PropertyListingStatuses.Approved;
                     property.ReviewedByUserId = reviewerId;
@@ -781,6 +840,23 @@ public static class PropertyEndpoints
                     property.ReviewNotes = reviewNotes;
                     property.RejectionReason = null;
                     property.UpdatedAt = now;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertyApproved,
+                            AuditEntityTypes.Property,
+                            property.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Approved property listing '{property.PropertyCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["ListingStatus"] = oldStatus },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["ListingStatus"] = property.ListingStatus,
+                                ["ReviewNotes"] = property.ReviewNotes,
+                            }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -801,6 +877,7 @@ public static class PropertyEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -908,6 +985,7 @@ public static class PropertyEndpoints
                         });
                     }
 
+                    var oldStatus = property.ListingStatus;
                     var now = DateTime.UtcNow;
                     property.ListingStatus = PropertyListingStatuses.Rejected;
                     property.ReviewedByUserId = reviewerId;
@@ -915,6 +993,24 @@ public static class PropertyEndpoints
                     property.RejectionReason = rejectionReason;
                     property.ReviewNotes = reviewNotes;
                     property.UpdatedAt = now;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertyRejected,
+                            AuditEntityTypes.Property,
+                            property.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Rejected property listing '{property.PropertyCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["ListingStatus"] = oldStatus },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["ListingStatus"] = property.ListingStatus,
+                                ["RejectionReason"] = property.RejectionReason,
+                                ["ReviewNotes"] = property.ReviewNotes,
+                            }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -933,6 +1029,7 @@ public static class PropertyEndpoints
             int propertyId,
             IAuthenticatedUserAccessor currentUser,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -997,10 +1094,24 @@ public static class PropertyEndpoints
                         });
                     }
 
+                    var oldStatus = property.ListingStatus;
                     var now = DateTime.UtcNow;
                     property.ListingStatus = PropertyListingStatuses.Published;
                     property.PublishedAt = now;
                     property.UpdatedAt = now;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertyPublished,
+                            AuditEntityTypes.Property,
+                            property.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Published property listing '{property.PropertyCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["ListingStatus"] = oldStatus },
+                            NewValues: new Dictionary<string, object?> { ["ListingStatus"] = property.ListingStatus }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -1019,6 +1130,7 @@ public static class PropertyEndpoints
             int propertyId,
             IAuthenticatedUserAccessor currentUser,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -1091,9 +1203,23 @@ public static class PropertyEndpoints
                         return blockingError;
                     }
 
+                    var oldStatus = property.ListingStatus;
                     property.ListingStatus = PropertyListingStatuses.Unpublished;
                     property.PublishedAt = null;
                     property.UpdatedAt = DateTime.UtcNow;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertyUnpublished,
+                            AuditEntityTypes.Property,
+                            property.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Unpublished property listing '{property.PropertyCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["ListingStatus"] = oldStatus },
+                            NewValues: new Dictionary<string, object?> { ["ListingStatus"] = property.ListingStatus }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -1112,6 +1238,7 @@ public static class PropertyEndpoints
             int propertyId,
             IAuthenticatedUserAccessor currentUser,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -1173,6 +1300,7 @@ public static class PropertyEndpoints
                         return blockingError;
                     }
 
+                    var oldStatus = property.ListingStatus;
                     property.IsActive = false;
 
                     // Ensure an archived property does not remain in the live Published state.
@@ -1184,9 +1312,110 @@ public static class PropertyEndpoints
 
                     property.UpdatedAt = DateTime.UtcNow;
 
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertyArchived,
+                            AuditEntityTypes.Property,
+                            property.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Archived property listing '{property.PropertyCode}'.",
+                            OldValues: new Dictionary<string, object?>
+                            {
+                                ["IsActive"] = true,
+                                ["ListingStatus"] = oldStatus,
+                            },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["IsActive"] = false,
+                                ["ListingStatus"] = property.ListingStatus,
+                            }),
+                        ct);
+
                     await db.SaveChangesAsync(ct);
 
                     var response = ToResponse(property);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        }).RequireAuthorization(AuthPolicies.AdminOnly);
+
+        // 11. Restore an archived property record (IsActive = true; Admin only; preserves status/history/ownership; Serializable transaction)
+        properties.MapPatch("/{propertyId:int}/restore", async (
+            int companyId,
+            int companyDatabaseId,
+            int propertyId,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyAdminAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || propertyId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId and propertyId must be positive integers."
+                });
+            }
+
+            var userError = await ArchiveRestoreRules.ValidateActingUserEligibilityAsync(
+                masterDb, companyId, currentUser, cancellationToken);
+            if (userError is not null)
+            {
+                return userError;
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var property = await db.Properties
+                        .FirstOrDefaultAsync(p => p.PropertyId == propertyId, ct);
+
+                    var decision = ArchiveRestoreRules.EvaluatePropertyRestore(currentUser, companyId, property);
+                    if (!decision.IsAllowed)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return ArchiveRestoreRules.ToHttpResult(decision);
+                    }
+
+                    ArchiveRestoreRules.ApplyRestore(property!, DateTime.UtcNow);
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.PropertyRestored,
+                            AuditEntityTypes.Property,
+                            property!.PropertyId.ToString(),
+                            $"{property.PropertyCode} — {property.PropertyName}",
+                            $"Restored archived property listing '{property.PropertyCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["IsActive"] = false },
+                            NewValues: new Dictionary<string, object?> { ["IsActive"] = true }),
+                        ct);
+
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(property!);
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(response);
@@ -1587,7 +1816,6 @@ public static class PropertyEndpoints
     }
 
     private static (ValidatedPropertyInput? Input, Dictionary<string, string> Errors) ValidatePropertyInput(
-        string? rawPropertyCode,
         string? rawPropertyName,
         string? rawPropertyType,
         string? rawAddress,
@@ -1597,21 +1825,11 @@ public static class PropertyEndpoints
     {
         var errors = new Dictionary<string, string>();
 
-        var propertyCode = rawPropertyCode?.Trim() ?? string.Empty;
         var propertyName = rawPropertyName?.Trim() ?? string.Empty;
         var propertyType = rawPropertyType?.Trim() ?? string.Empty;
         var address = rawAddress?.Trim() ?? string.Empty;
         var description = TrimOrNull(rawDescription);
         var assignedAgentUserId = TrimOrNull(rawAssignedAgentUserId);
-
-        if (propertyCode.Length == 0)
-        {
-            errors["PropertyCode"] = "PropertyCode is required.";
-        }
-        else if (propertyCode.Length > 50)
-        {
-            errors["PropertyCode"] = "PropertyCode cannot exceed 50 characters.";
-        }
 
         if (propertyName.Length == 0)
         {
@@ -1674,7 +1892,6 @@ public static class PropertyEndpoints
 
         return (new ValidatedPropertyInput
         {
-            PropertyCode = propertyCode,
             PropertyName = propertyName,
             PropertyType = propertyType,
             Address = address,

@@ -1,9 +1,6 @@
 <Solution>
   <Project Path="Real Estate CRM System/Real Estate CRM System.csproj" Id="7f92d1ed-6593-4420-bfa6-c93495b9488e" />
   <Project Path="RealEstate.api/RealEstate.api.csproj" />
-  <Project Path="RealEstate.desktop/RealEstate.desktop.csproj" />
   <Project Path="RealEstate.domain/RealEstate.domain.csproj" />
   <Project Path="RealEstate.infrastructure/RealEstate.infrastructure.csproj" />
-  <Project Path="tests/RealEstate.IntegrationTests/RealEstate.IntegrationTests.csproj" />
-  <Project Path="tests/RealEstate.UnitTests/RealEstate.UnitTests.csproj" />
 </Solution>

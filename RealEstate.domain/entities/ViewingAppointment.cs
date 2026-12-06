@@ -6,6 +6,8 @@ namespace RealEstate.domain.entities
     {
         public int ViewingAppointmentId { get; set; }
 
+        public string AppointmentCode { get; set; } = string.Empty;
+
         public int PropertyId { get; set; }
 
         public Property Property { get; set; } = null!;

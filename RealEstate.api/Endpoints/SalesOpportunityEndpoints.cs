@@ -6,6 +6,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -140,7 +141,6 @@ public static class SalesOpportunityEndpoints
 
     private sealed class ValidatedCreateOpportunityInput
     {
-        public required string OpportunityCode { get; init; }
         public required string Title { get; init; }
         public required int LeadId { get; init; }
         public required int PropertyId { get; init; }
@@ -151,7 +151,6 @@ public static class SalesOpportunityEndpoints
 
     private sealed class ValidatedUpdateOpportunityInput
     {
-        public required string OpportunityCode { get; init; }
         public required string Title { get; init; }
         public decimal? EstimatedValue { get; init; }
         public DateOnly? ExpectedCloseDate { get; init; }
@@ -165,6 +164,7 @@ public static class SalesOpportunityEndpoints
         public required string Title { get; init; }
         public required int LeadId { get; init; }
         public required string LeadFirstName { get; init; }
+        public string? LeadMiddleName { get; init; }
         public required string LeadLastName { get; init; }
         public required int PropertyId { get; init; }
         public required string PropertyCode { get; init; }
@@ -268,6 +268,8 @@ public static class SalesOpportunityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IRecordCodeGenerator recordCodeGenerator,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -290,7 +292,6 @@ public static class SalesOpportunityEndpoints
             }
 
             var (input, errors) = ValidateCreateInput(
-                request.OpportunityCode,
                 request.Title,
                 request.LeadId,
                 request.PropertyId,
@@ -386,18 +387,6 @@ public static class SalesOpportunityEndpoints
                         return Forbidden("Forbidden: inherited AssignedAgentUserId must match the authenticated Agent's user ID.");
                     }
 
-                    var codeExists = await db.SalesOpportunities
-                        .AnyAsync(so => so.OpportunityCode == input.OpportunityCode, ct);
-
-                    if (codeExists)
-                    {
-                        await transaction.RollbackAsync(ct);
-                        return Results.Conflict(new
-                        {
-                            message = $"A sales opportunity with OpportunityCode '{input.OpportunityCode}' already exists."
-                        });
-                    }
-
                     var duplicateOpenExists = await db.SalesOpportunities
                         .AnyAsync(
                             so => so.LeadId == input.LeadId
@@ -415,10 +404,16 @@ public static class SalesOpportunityEndpoints
                         });
                     }
 
+                    var opportunityCode = await recordCodeGenerator.GenerateNextCodeAsync(
+                        db,
+                        currentUser.CompanyId!.Value,
+                        RecordCodePrefixes.SalesOpportunity,
+                        ct);
+
                     var now = DateTime.UtcNow;
                     var opportunity = new SalesOpportunity
                     {
-                        OpportunityCode = input.OpportunityCode,
+                        OpportunityCode = opportunityCode,
                         Title = input.Title,
                         LeadId = input.LeadId,
                         PropertyId = input.PropertyId,
@@ -462,9 +457,31 @@ public static class SalesOpportunityEndpoints
 
                         return Results.Conflict(new
                         {
-                            message = $"A sales opportunity with OpportunityCode '{input.OpportunityCode}' already exists."
+                            message = $"A sales opportunity with OpportunityCode '{opportunity.OpportunityCode}' already exists."
                         });
                     }
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.SalesOpportunityCreated,
+                            AuditEntityTypes.SalesOpportunity,
+                            opportunity.SalesOpportunityId.ToString(),
+                            $"{opportunity.OpportunityCode} — {opportunity.Title}",
+                            $"Created sales opportunity '{opportunity.OpportunityCode} — {opportunity.Title}'.",
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["OpportunityCode"] = opportunity.OpportunityCode,
+                                ["Title"] = opportunity.Title,
+                                ["LeadId"] = opportunity.LeadId,
+                                ["PropertyId"] = opportunity.PropertyId,
+                                ["Stage"] = opportunity.Stage,
+                                ["EstimatedValue"] = opportunity.EstimatedValue,
+                                ["ExpectedCloseDate"] = opportunity.ExpectedCloseDate,
+                            }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
 
                     await transaction.CommitAsync(ct);
 
@@ -473,6 +490,7 @@ public static class SalesOpportunityEndpoints
                         ToResponse(
                             opportunity,
                             resolvedLead.FirstName,
+                            resolvedLead.MiddleName,
                             resolvedLead.LastName,
                             resolvedProperty.PropertyCode,
                             resolvedProperty.PropertyName));
@@ -604,6 +622,7 @@ public static class SalesOpportunityEndpoints
                     Title = so.Title,
                     LeadId = so.LeadId,
                     LeadFirstName = so.Lead.FirstName,
+                    LeadMiddleName = so.Lead.MiddleName,
                     LeadLastName = so.Lead.LastName,
                     PropertyId = so.PropertyId,
                     PropertyCode = so.Property.PropertyCode,
@@ -691,6 +710,7 @@ public static class SalesOpportunityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -713,7 +733,6 @@ public static class SalesOpportunityEndpoints
             }
 
             var (input, errors) = ValidateUpdateInput(
-                request.OpportunityCode,
                 request.Title,
                 request.EstimatedValue,
                 request.ExpectedCloseDate,
@@ -782,22 +801,17 @@ public static class SalesOpportunityEndpoints
                         });
                     }
 
-                    var codeUsedByAnother = await db.SalesOpportunities
-                        .AnyAsync(
-                            so => so.OpportunityCode == input!.OpportunityCode && so.SalesOpportunityId != opportunityId,
-                            ct);
-
-                    if (codeUsedByAnother)
+                    var oldValues = new Dictionary<string, object?>
                     {
-                        await transaction.RollbackAsync(ct);
-                        return Results.Conflict(new
-                        {
-                            message = $"A sales opportunity with OpportunityCode '{input!.OpportunityCode}' already exists."
-                        });
-                    }
+                        ["OpportunityCode"] = opportunity.OpportunityCode,
+                        ["Title"] = opportunity.Title,
+                        ["EstimatedValue"] = opportunity.EstimatedValue,
+                        ["ExpectedCloseDate"] = opportunity.ExpectedCloseDate,
+                        ["Notes"] = opportunity.Notes,
+                    };
 
-                    opportunity.OpportunityCode = input!.OpportunityCode;
-                    opportunity.Title = input.Title;
+                    // OpportunityCode is immutable once generated.
+                    opportunity.Title = input!.Title;
                     opportunity.EstimatedValue = input.EstimatedValue;
                     opportunity.ExpectedCloseDate = input.ExpectedCloseDate;
                     opportunity.Notes = input.Notes;
@@ -814,11 +828,34 @@ public static class SalesOpportunityEndpoints
 
                         return Results.Conflict(new
                         {
-                            message = $"A sales opportunity with OpportunityCode '{input.OpportunityCode}' already exists."
+                            message = $"Unable to save changes to sales opportunity '{opportunity.OpportunityCode}' due to a database constraint conflict."
                         });
                     }
 
+                    var newValues = new Dictionary<string, object?>
+                    {
+                        ["OpportunityCode"] = opportunity.OpportunityCode,
+                        ["Title"] = opportunity.Title,
+                        ["EstimatedValue"] = opportunity.EstimatedValue,
+                        ["ExpectedCloseDate"] = opportunity.ExpectedCloseDate,
+                        ["Notes"] = opportunity.Notes,
+                    };
+
                     var updatedProjection = await ProjectByIdAsync(db, opportunityId, ct);
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.SalesOpportunityUpdated,
+                            AuditEntityTypes.SalesOpportunity,
+                            opportunity.SalesOpportunityId.ToString(),
+                            $"{opportunity.OpportunityCode} — {opportunity.Title}",
+                            $"Updated sales opportunity '{opportunity.OpportunityCode} — {opportunity.Title}'.",
+                            OldValues: oldValues,
+                            NewValues: newValues),
+                        ct);
+                    await db.SaveChangesAsync(ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(ToResponse(updatedProjection!));
@@ -835,6 +872,7 @@ public static class SalesOpportunityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1031,6 +1069,7 @@ public static class SalesOpportunityEndpoints
                     }
 
                     var now = DateTime.UtcNow;
+                    string oldStage = opportunity.Stage;
                     opportunity.Stage = matchedOpenStage;
                     opportunity.StageChangedAt = now;
                     opportunity.UpdatedAt = now;
@@ -1038,6 +1077,20 @@ public static class SalesOpportunityEndpoints
                     await db.SaveChangesAsync(ct);
 
                     var updatedProjection = await ProjectByIdAsync(db, opportunityId, ct);
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.SalesOpportunityStageChanged,
+                            AuditEntityTypes.SalesOpportunity,
+                            opportunity.SalesOpportunityId.ToString(),
+                            $"{opportunity.OpportunityCode} — {opportunity.Title}",
+                            $"Changed stage of sales opportunity '{opportunity.OpportunityCode}' from '{oldStage}' to '{opportunity.Stage}'.",
+                            OldValues: new Dictionary<string, object?> { ["Stage"] = oldStage },
+                            NewValues: new Dictionary<string, object?> { ["Stage"] = opportunity.Stage }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(ToResponse(updatedProjection!));
@@ -1054,6 +1107,7 @@ public static class SalesOpportunityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1189,6 +1243,7 @@ public static class SalesOpportunityEndpoints
                         draft.UpdatedAt = now;
                     }
 
+                    string oldStage = opportunity.Stage;
                     opportunity.Stage = SalesOpportunityStages.Lost;
                     opportunity.StageChangedAt = now;
                     opportunity.ClosedAt = now;
@@ -1200,6 +1255,25 @@ public static class SalesOpportunityEndpoints
                     await db.SaveChangesAsync(ct);
 
                     var updatedProjection = await ProjectByIdAsync(db, opportunityId, ct);
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.SalesOpportunityMarkedLost,
+                            AuditEntityTypes.SalesOpportunity,
+                            opportunity.SalesOpportunityId.ToString(),
+                            $"{opportunity.OpportunityCode} — {opportunity.Title}",
+                            $"Marked sales opportunity '{opportunity.OpportunityCode}' as Lost.",
+                            OldValues: new Dictionary<string, object?> { ["Stage"] = oldStage },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["Stage"] = opportunity.Stage,
+                                ["LossReason"] = opportunity.LossReason,
+                                ["OutcomeNotes"] = opportunity.OutcomeNotes,
+                            }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(ToResponse(updatedProjection!));
@@ -1216,6 +1290,7 @@ public static class SalesOpportunityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1352,6 +1427,7 @@ public static class SalesOpportunityEndpoints
                         draft.UpdatedAt = now;
                     }
 
+                    string oldStage = opportunity.Stage;
                     opportunity.Stage = SalesOpportunityStages.Cancelled;
                     opportunity.CancellationReason = cancellationReason;
                     opportunity.CancelledAt = now;
@@ -1361,6 +1437,24 @@ public static class SalesOpportunityEndpoints
                     await db.SaveChangesAsync(ct);
 
                     var updatedProjection = await ProjectByIdAsync(db, opportunityId, ct);
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.SalesOpportunityCancelled,
+                            AuditEntityTypes.SalesOpportunity,
+                            opportunity.SalesOpportunityId.ToString(),
+                            $"{opportunity.OpportunityCode} — {opportunity.Title}",
+                            $"Cancelled sales opportunity '{opportunity.OpportunityCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["Stage"] = oldStage },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["Stage"] = opportunity.Stage,
+                                ["CancellationReason"] = opportunity.CancellationReason,
+                            }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(ToResponse(updatedProjection!));
@@ -1376,6 +1470,7 @@ public static class SalesOpportunityEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1503,12 +1598,163 @@ public static class SalesOpportunityEndpoints
                     await db.SaveChangesAsync(ct);
 
                     var archivedProjection = await ProjectByIdAsync(db, opportunityId, ct);
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.SalesOpportunityArchived,
+                            AuditEntityTypes.SalesOpportunity,
+                            opportunity.SalesOpportunityId.ToString(),
+                            $"{opportunity.OpportunityCode} — {opportunity.Title}",
+                            $"Archived sales opportunity '{opportunity.OpportunityCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["IsActive"] = true },
+                            NewValues: new Dictionary<string, object?> { ["IsActive"] = false }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
+
                     await transaction.CommitAsync(ct);
 
                     return Results.Ok(ToResponse(archivedProjection!));
                 },
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 9. Restore an archived sales opportunity (Admin: any eligible opportunity; Agent: own eligible opportunities only; enforces parent/index/lifecycle guards)
+        opportunities.MapPatch("/{opportunityId:int}/restore", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId and opportunityId must be positive integers."
+                });
+            }
+
+            var userError = await ArchiveRestoreRules.ValidateActingUserEligibilityAsync(
+                masterDb, companyId, currentUser, cancellationToken);
+            if (userError is not null)
+            {
+                return userError;
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                    Lead? parentLead = null;
+                    Property? parentProperty = null;
+                    bool hasCompetingOpen = false;
+                    bool hasCompetingWon = false;
+                    bool hasAcceptedOffer = false;
+
+                    if (opportunity is not null)
+                    {
+                        parentLead = await db.Leads
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(l => l.LeadId == opportunity.LeadId, ct);
+
+                        parentProperty = await db.Properties
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(p => p.PropertyId == opportunity.PropertyId, ct);
+
+                        hasCompetingOpen = await db.SalesOpportunities
+                            .AsNoTracking()
+                            .AnyAsync(
+                                so => so.SalesOpportunityId != opportunityId
+                                   && so.LeadId == opportunity.LeadId
+                                   && so.PropertyId == opportunity.PropertyId
+                                   && so.IsActive
+                                   && SalesOpportunityStages.Open.Contains(so.Stage),
+                                ct);
+
+                        hasCompetingWon = await db.SalesOpportunities
+                            .AsNoTracking()
+                            .AnyAsync(
+                                so => so.SalesOpportunityId != opportunityId
+                                   && so.PropertyId == opportunity.PropertyId
+                                   && so.IsActive
+                                   && so.Stage == SalesOpportunityStages.Won,
+                                ct);
+
+                        hasAcceptedOffer = await db.Offers
+                            .AsNoTracking()
+                            .AnyAsync(
+                                o => o.SalesOpportunityId == opportunityId
+                                  && o.IsActive
+                                  && o.Status == OfferStatuses.Accepted,
+                                ct);
+                    }
+
+                    var decision = ArchiveRestoreRules.EvaluateSalesOpportunityRestore(
+                        currentUser,
+                        companyId,
+                        new ArchiveRestoreRules.SalesOpportunityRestoreContext
+                        {
+                            Opportunity = opportunity,
+                            ParentLead = parentLead,
+                            ParentProperty = parentProperty,
+                            HasCompetingActiveOpenForLeadAndProperty = hasCompetingOpen,
+                            HasCompetingActiveWonForProperty = hasCompetingWon,
+                            HasActiveAcceptedOfferForOpportunity = hasAcceptedOffer
+                        });
+
+                    if (!decision.IsAllowed)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return ArchiveRestoreRules.ToHttpResult(decision);
+                    }
+
+                    ArchiveRestoreRules.ApplyRestore(opportunity!, DateTime.UtcNow);
+                    await db.SaveChangesAsync(ct);
+
+                    var restoredProjection = await ProjectByIdAsync(db, opportunityId, ct);
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.SalesOpportunityRestored,
+                            AuditEntityTypes.SalesOpportunity,
+                            opportunity!.SalesOpportunityId.ToString(),
+                            $"{opportunity.OpportunityCode} — {opportunity.Title}",
+                            $"Restored archived sales opportunity '{opportunity.OpportunityCode}'.",
+                            OldValues: new Dictionary<string, object?> { ["IsActive"] = false },
+                            NewValues: new Dictionary<string, object?> { ["IsActive"] = true }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
+
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(ToResponse(restoredProjection!));
+                },
+                cancellationToken);
+        });
 
         return app;
     }
@@ -1603,6 +1849,23 @@ public static class SalesOpportunityEndpoints
             {
                 db.ChangeTracker.Clear();
 
+                var sqlMessage = (ex.InnerException as SqlException)?.Message ?? string.Empty;
+                if (sqlMessage.Contains("UX_SalesOpportunities_Lead_Property_Open", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "An active open sales opportunity already exists for this Lead and Property."
+                    });
+                }
+
+                if (sqlMessage.Contains("UX_SalesOpportunities_Property_Won", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "This Property already has an active Won sales opportunity."
+                    });
+                }
+
                 return Results.Conflict(new
                 {
                     message = "Unable to save the sales opportunity update due to a database constraint conflict."
@@ -1638,6 +1901,7 @@ public static class SalesOpportunityEndpoints
                 Title = so.Title,
                 LeadId = so.LeadId,
                 LeadFirstName = so.Lead.FirstName,
+                LeadMiddleName = so.Lead.MiddleName,
                 LeadLastName = so.Lead.LastName,
                 PropertyId = so.PropertyId,
                 PropertyCode = so.Property.PropertyCode,
@@ -1663,7 +1927,7 @@ public static class SalesOpportunityEndpoints
     }
 
     // Only active Buyer leads assigned to the authenticated Agent that are not Closed or Lost are eligible.
-    private static async Task<((string FirstName, string LastName, string? AssignedAgentUserId)? LeadInfo, IResult? Error)> ValidateEligibleBuyerLeadAsync(
+    private static async Task<((string FirstName, string? MiddleName, string LastName, string? AssignedAgentUserId)? LeadInfo, IResult? Error)> ValidateEligibleBuyerLeadAsync(
         TenantCRMdbContext db,
         int leadId,
         string requiredAgentUserId,
@@ -1679,6 +1943,7 @@ public static class SalesOpportunityEndpoints
                 l.LeadType,
                 l.Status,
                 l.FirstName,
+                l.MiddleName,
                 l.LastName,
                 l.AssignedAgentUserId
             })
@@ -1714,7 +1979,7 @@ public static class SalesOpportunityEndpoints
             }));
         }
 
-        return ((lead.FirstName, lead.LastName, lead.AssignedAgentUserId), null);
+        return ((lead.FirstName, lead.MiddleName, lead.LastName, lead.AssignedAgentUserId), null);
     }
 
     // Only active properties with ListingStatus Approved or Published are visible/eligible for Agents.
@@ -1881,7 +2146,6 @@ public static class SalesOpportunityEndpoints
     }
 
     private static (ValidatedCreateOpportunityInput? Input, Dictionary<string, string> Errors) ValidateCreateInput(
-        string? rawOpportunityCode,
         string? rawTitle,
         int? rawLeadId,
         int? rawPropertyId,
@@ -1893,13 +2157,11 @@ public static class SalesOpportunityEndpoints
         var errors = new Dictionary<string, string>();
 
         ValidateEditableFields(
-            rawOpportunityCode,
             rawTitle,
             rawEstimatedValue,
             rawNotes,
             deserializationErrors,
             errors,
-            out var opportunityCode,
             out var title,
             out var notes);
 
@@ -1928,7 +2190,6 @@ public static class SalesOpportunityEndpoints
 
         return (new ValidatedCreateOpportunityInput
         {
-            OpportunityCode = opportunityCode,
             Title = title,
             LeadId = rawLeadId!.Value,
             PropertyId = rawPropertyId!.Value,
@@ -1939,7 +2200,6 @@ public static class SalesOpportunityEndpoints
     }
 
     private static (ValidatedUpdateOpportunityInput? Input, Dictionary<string, string> Errors) ValidateUpdateInput(
-        string? rawOpportunityCode,
         string? rawTitle,
         decimal? rawEstimatedValue,
         DateOnly? rawExpectedCloseDate,
@@ -1949,13 +2209,11 @@ public static class SalesOpportunityEndpoints
         var errors = new Dictionary<string, string>();
 
         ValidateEditableFields(
-            rawOpportunityCode,
             rawTitle,
             rawEstimatedValue,
             rawNotes,
             deserializationErrors,
             errors,
-            out var opportunityCode,
             out var title,
             out var notes);
 
@@ -1966,7 +2224,6 @@ public static class SalesOpportunityEndpoints
 
         return (new ValidatedUpdateOpportunityInput
         {
-            OpportunityCode = opportunityCode,
             Title = title,
             EstimatedValue = rawEstimatedValue,
             ExpectedCloseDate = rawExpectedCloseDate,
@@ -1975,28 +2232,16 @@ public static class SalesOpportunityEndpoints
     }
 
     private static void ValidateEditableFields(
-        string? rawOpportunityCode,
         string? rawTitle,
         decimal? rawEstimatedValue,
         string? rawNotes,
         Dictionary<string, string>? deserializationErrors,
         Dictionary<string, string> errors,
-        out string opportunityCode,
         out string title,
         out string? notes)
     {
-        opportunityCode = rawOpportunityCode?.Trim() ?? string.Empty;
         title = rawTitle?.Trim() ?? string.Empty;
         notes = TrimOrNull(rawNotes);
-
-        if (opportunityCode.Length == 0)
-        {
-            errors["OpportunityCode"] = "OpportunityCode is required.";
-        }
-        else if (opportunityCode.Length > 50)
-        {
-            errors["OpportunityCode"] = "OpportunityCode cannot exceed 50 characters.";
-        }
 
         if (title.Length == 0)
         {
@@ -2085,7 +2330,7 @@ public static class SalesOpportunityEndpoints
         OpportunityCode = p.OpportunityCode,
         Title = p.Title,
         LeadId = p.LeadId,
-        LeadName = $"{p.LeadFirstName} {p.LeadLastName}".Trim(),
+        LeadName = RealEstate.domain.PersonNameFormatter.FormatFullName(p.LeadFirstName, p.LeadMiddleName, p.LeadLastName),
         PropertyId = p.PropertyId,
         PropertyCode = p.PropertyCode,
         PropertyName = p.PropertyName,
@@ -2110,6 +2355,7 @@ public static class SalesOpportunityEndpoints
     private static SalesOpportunityResponse ToResponse(
         SalesOpportunity opportunity,
         string leadFirstName,
+        string? leadMiddleName,
         string leadLastName,
         string propertyCode,
         string propertyName) => new()
@@ -2118,7 +2364,7 @@ public static class SalesOpportunityEndpoints
         OpportunityCode = opportunity.OpportunityCode,
         Title = opportunity.Title,
         LeadId = opportunity.LeadId,
-        LeadName = $"{leadFirstName} {leadLastName}".Trim(),
+        LeadName = RealEstate.domain.PersonNameFormatter.FormatFullName(leadFirstName, leadMiddleName, leadLastName),
         PropertyId = opportunity.PropertyId,
         PropertyCode = propertyCode,
         PropertyName = propertyName,

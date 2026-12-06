@@ -4,6 +4,8 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
+using RealEstate.domain;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -13,8 +15,9 @@ namespace RealEstate.api.Endpoints;
 
 public static class LeadEndpoints
 {
-    private const int MaxSerializableRetries = 3;
+    private const int MaxSerializableRetries = 5;
     private const int SqlDeadlockErrorNumber = 1205;
+    private const int SqlLockTimeoutErrorNumber = 1222;
 
     // Client-editable fields for creating a lead.
     // Server-controlled fields (LeadId, CreatedAt, UpdatedAt, AssignedAt, IsActive) are excluded.
@@ -25,6 +28,8 @@ public static class LeadEndpoints
         public string? LeadType { get; set; }
 
         public string? FirstName { get; set; }
+
+        public string? MiddleName { get; set; }
 
         public string? LastName { get; set; }
 
@@ -50,6 +55,8 @@ public static class LeadEndpoints
         public string? LeadType { get; set; }
 
         public string? FirstName { get; set; }
+
+        public string? MiddleName { get; set; }
 
         public string? LastName { get; set; }
 
@@ -77,6 +84,7 @@ public static class LeadEndpoints
         public required string LeadCode { get; init; }
         public required string LeadType { get; init; }
         public required string FirstName { get; init; }
+        public string? MiddleName { get; init; }
         public required string LastName { get; init; }
         public string? Email { get; init; }
         public string? PhoneNumber { get; init; }
@@ -88,13 +96,17 @@ public static class LeadEndpoints
         public required bool IsActive { get; init; }
         public required DateTime CreatedAt { get; init; }
         public DateTime? UpdatedAt { get; init; }
+        public bool IsConverted { get; init; }
+        public int? CustomerId { get; init; }
+        public string? CustomerCode { get; init; }
+        public DateTime? ConvertedAt { get; init; }
     }
 
     private sealed class ValidatedLeadInput
     {
-        public required string LeadCode { get; init; }
         public required string LeadType { get; init; }
         public required string FirstName { get; init; }
+        public string? MiddleName { get; init; }
         public required string LastName { get; init; }
         public string? Email { get; init; }
         public string? PhoneNumber { get; init; }
@@ -110,7 +122,7 @@ public static class LeadEndpoints
             .RequireAuthorization(AuthPolicies.CompanyMember)
             .RequireCompanyRouteMatch();
 
-        // 1. Create a new lead (Agent only; AssignedAgentUserId is derived from authenticated Agent claims)
+        // 1. Create a new lead (Agent only; AssignedAgentUserId is derived from authenticated Agent claims; Serializable transaction)
         leads.MapPost("/", async (
             int companyId,
             int companyDatabaseId,
@@ -118,6 +130,8 @@ public static class LeadEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IRecordCodeGenerator recordCodeGenerator,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -144,9 +158,9 @@ public static class LeadEndpoints
             }
 
             var (input, errors) = ValidateLeadInput(
-                request.LeadCode,
                 request.LeadType,
                 request.FirstName,
+                request.MiddleName,
                 request.LastName,
                 request.Email,
                 request.PhoneNumber,
@@ -172,6 +186,8 @@ public static class LeadEndpoints
                 return agentError;
             }
 
+            var auditActor = await auditRecorder.ResolveActorAsync(currentUser, cancellationToken);
+
             var (tenantDb, tenantError) = await CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
 
@@ -182,48 +198,69 @@ public static class LeadEndpoints
 
             await using var db = tenantDb!;
 
-            var codeExists = await db.Leads
-                .AnyAsync(l => l.LeadCode == input!.LeadCode, cancellationToken);
-
-            if (codeExists)
+            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
-                return Results.Conflict(new { message = $"A lead with LeadCode '{input!.LeadCode}' already exists." });
-            }
+                var leadCode = await recordCodeGenerator.GenerateNextCodeAsync(
+                    db,
+                    currentUser.CompanyId!.Value,
+                    RecordCodePrefixes.Lead,
+                    ct);
 
-            var now = DateTime.UtcNow;
-            var lead = new Lead
-            {
-                LeadCode = input!.LeadCode,
-                LeadType = input.LeadType,
-                FirstName = input.FirstName,
-                LastName = input.LastName,
-                Email = input.Email,
-                PhoneNumber = input.PhoneNumber,
-                Status = input.Status,
-                Source = input.Source,
-                Notes = input.Notes,
-                AssignedAgentUserId = effectiveAgentUserId,
-                AssignedAt = now,
-                IsActive = true,
-                CreatedAt = now,
-                UpdatedAt = null
-            };
+                var now = DateTime.UtcNow;
+                var lead = new Lead
+                {
+                    LeadCode = leadCode,
+                    LeadType = input!.LeadType,
+                    FirstName = input.FirstName,
+                    MiddleName = input.MiddleName,
+                    LastName = input.LastName,
+                    Email = input.Email,
+                    PhoneNumber = input.PhoneNumber,
+                    Status = input.Status,
+                    Source = input.Source,
+                    Notes = input.Notes,
+                    AssignedAgentUserId = effectiveAgentUserId,
+                    AssignedAt = now,
+                    IsActive = true,
+                    CreatedAt = now,
+                    UpdatedAt = null
+                };
 
-            db.Leads.Add(lead);
+                db.Leads.Add(lead);
+                await db.SaveChangesAsync(ct);
 
-            try
-            {
-                await db.SaveChangesAsync(cancellationToken);
-            }
-            catch (DbUpdateException ex) when (IsDuplicateKeyError(ex))
-            {
-                return Results.Conflict(new { message = $"A lead with LeadCode '{input.LeadCode}' already exists." });
-            }
+                auditRecorder.AddWithActor(
+                    db,
+                    auditActor,
+                    new AuditLogEntry(
+                        AuditActions.LeadCreated,
+                        AuditEntityTypes.Lead,
+                        lead.LeadId.ToString(),
+                        $"{lead.LeadCode} — {PersonNameFormatter.FormatFullName(lead.FirstName, lead.MiddleName, lead.LastName)}",
+                        $"Created {lead.LeadType} lead '{lead.LeadCode}'.",
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["LeadCode"] = lead.LeadCode,
+                            ["LeadType"] = lead.LeadType,
+                            ["FirstName"] = lead.FirstName,
+                            ["MiddleName"] = lead.MiddleName,
+                            ["LastName"] = lead.LastName,
+                            ["Email"] = lead.Email,
+                            ["PhoneNumber"] = lead.PhoneNumber,
+                            ["Status"] = lead.Status,
+                            ["Source"] = lead.Source,
+                            ["Notes"] = lead.Notes,
+                            ["AssignedAgentUserId"] = lead.AssignedAgentUserId,
+                        }));
+                await db.SaveChangesAsync(ct);
 
-            return Results.Created(
-                $"/companies/{companyId}/databases/{companyDatabaseId}/leads/{lead.LeadId}",
-                ToResponse(lead)
-            );
+                var response = ToResponse(lead);
+                await transaction.CommitAsync(ct);
+
+                return Results.Created(
+                    $"/companies/{companyId}/databases/{companyDatabaseId}/leads/{lead.LeadId}",
+                    response);
+            }, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 2. Retrieve active leads (Admin: all company leads; Agent: own assigned leads only)
@@ -266,9 +303,17 @@ public static class LeadEndpoints
 
             var leadList = await query
                 .OrderBy(l => l.LeadId)
+                .Select(l => new
+                {
+                    Lead = l,
+                    CustomerId = l.Customer != null ? (int?)l.Customer.CustomerId : null,
+                    CustomerCode = l.Customer != null ? l.Customer.CustomerCode : null,
+                    ConvertedAt = l.Customer != null ? (DateTime?)l.Customer.ConvertedAt : null
+                })
                 .ToListAsync(cancellationToken);
 
-            return Results.Ok(leadList.Select(ToResponse));
+            return Results.Ok(leadList.Select(x =>
+                ToResponse(x.Lead, x.CustomerId, x.CustomerCode, x.ConvertedAt)));
         });
 
         // 3. Retrieve a specific active lead by ID (Admin: any company lead; Agent: own assigned lead only)
@@ -301,22 +346,30 @@ public static class LeadEndpoints
 
             await using var db = tenantDb!;
 
-            var lead = await db.Leads
+            var item = await db.Leads
                 .AsNoTracking()
-                .FirstOrDefaultAsync(l => l.LeadId == leadId && l.IsActive, cancellationToken);
+                .Where(l => l.LeadId == leadId && l.IsActive)
+                .Select(l => new
+                {
+                    Lead = l,
+                    CustomerId = l.Customer != null ? (int?)l.Customer.CustomerId : null,
+                    CustomerCode = l.Customer != null ? l.Customer.CustomerCode : null,
+                    ConvertedAt = l.Customer != null ? (DateTime?)l.Customer.ConvertedAt : null
+                })
+                .FirstOrDefaultAsync(cancellationToken);
 
-            if (lead == null)
+            if (item == null)
             {
                 return Results.NotFound(new { message = $"Lead with ID {leadId} does not exist." });
             }
 
             if (currentUser.IsAgent &&
-                !string.Equals(lead.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                !string.Equals(item.Lead.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
             {
                 return Forbidden("Forbidden: you can only access leads assigned to you.");
             }
 
-            return Results.Ok(ToResponse(lead));
+            return Results.Ok(ToResponse(item.Lead, item.CustomerId, item.CustomerCode, item.ConvertedAt));
         });
 
         // 4. Update lead information (Agent only; own assigned leads only; AssignedAgentUserId immutable here)
@@ -328,6 +381,7 @@ public static class LeadEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -354,9 +408,9 @@ public static class LeadEndpoints
             }
 
             var (input, errors) = ValidateLeadInput(
-                request.LeadCode,
                 request.LeadType,
                 request.FirstName,
+                request.MiddleName,
                 request.LastName,
                 request.Email,
                 request.PhoneNumber,
@@ -417,9 +471,24 @@ public static class LeadEndpoints
                     });
                 }
 
-                // Prevent changing LeadType when existing child records belong to the previous LeadType.
+                var existingCustomer = await db.Customers
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.LeadId == leadId, ct);
+
+                // Prevent changing LeadType after conversion or when existing child records belong to the previous LeadType.
                 if (!string.Equals(lead.LeadType, input!.LeadType, StringComparison.Ordinal))
                 {
+                    var typeChangeDecision = LeadConversionRules.EvaluateLeadTypeChange(
+                        lead,
+                        input.LeadType,
+                        existingCustomer is not null);
+
+                    if (!typeChangeDecision.IsAllowed)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return LeadConversionRules.ToHttpResult(typeChangeDecision);
+                    }
+
                     if (input.LeadType != LeadTypes.Buyer)
                     {
                         var hasBuyerInquiries = await db.BuyerInquiries
@@ -492,21 +561,26 @@ public static class LeadEndpoints
                     }
                 }
 
-                var codeUsedByAnotherLead = await db.Leads
-                    .AnyAsync(l => l.LeadCode == input.LeadCode && l.LeadId != leadId, ct);
-
-                if (codeUsedByAnotherLead)
-                {
-                    await transaction.RollbackAsync(ct);
-                    return Results.Conflict(new { message = $"A lead with LeadCode '{input.LeadCode}' already exists." });
-                }
-
                 var now = DateTime.UtcNow;
 
-                // Server-controlled and assignment fields (LeadId, CreatedAt, IsActive, AssignedAgentUserId, AssignedAt) remain unchanged.
-                lead.LeadCode = input.LeadCode;
+                var oldSnapshot = new Dictionary<string, object?>
+                {
+                    ["LeadCode"] = lead.LeadCode,
+                    ["LeadType"] = lead.LeadType,
+                    ["FirstName"] = lead.FirstName,
+                    ["MiddleName"] = lead.MiddleName,
+                    ["LastName"] = lead.LastName,
+                    ["Email"] = lead.Email,
+                    ["PhoneNumber"] = lead.PhoneNumber,
+                    ["Status"] = lead.Status,
+                    ["Source"] = lead.Source,
+                    ["Notes"] = lead.Notes,
+                };
+
+                // Server-controlled and assignment fields (LeadId, LeadCode, CreatedAt, IsActive, AssignedAgentUserId, AssignedAt) remain unchanged.
                 lead.LeadType = input.LeadType;
                 lead.FirstName = input.FirstName;
+                lead.MiddleName = input.MiddleName;
                 lead.LastName = input.LastName;
                 lead.Email = input.Email;
                 lead.PhoneNumber = input.PhoneNumber;
@@ -523,12 +597,38 @@ public static class LeadEndpoints
                 {
                     await transaction.RollbackAsync(ct);
                     db.ChangeTracker.Clear();
-                    return Results.Conflict(new { message = $"A lead with LeadCode '{input.LeadCode}' already exists." });
+                    return Results.Conflict(new { message = "Unable to save the lead update due to a database constraint conflict." });
                 }
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.LeadUpdated,
+                        AuditEntityTypes.Lead,
+                        lead.LeadId.ToString(),
+                        $"{lead.LeadCode} — {PersonNameFormatter.FormatFullName(lead.FirstName, lead.MiddleName, lead.LastName)}",
+                        $"Updated lead '{lead.LeadCode}'.",
+                        OldValues: oldSnapshot,
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["LeadCode"] = lead.LeadCode,
+                            ["LeadType"] = lead.LeadType,
+                            ["FirstName"] = lead.FirstName,
+                            ["MiddleName"] = lead.MiddleName,
+                            ["LastName"] = lead.LastName,
+                            ["Email"] = lead.Email,
+                            ["PhoneNumber"] = lead.PhoneNumber,
+                            ["Status"] = lead.Status,
+                            ["Source"] = lead.Source,
+                            ["Notes"] = lead.Notes,
+                        }),
+                    ct);
+                await db.SaveChangesAsync(ct);
 
                 await transaction.CommitAsync(ct);
 
-                return Results.Ok(ToResponse(lead));
+                return Results.Ok(ToResponse(lead, existingCustomer));
             }, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -540,6 +640,7 @@ public static class LeadEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -593,8 +694,23 @@ public static class LeadEndpoints
 
                 if (!lead.IsActive)
                 {
+                    var existingArchivedCustomer = await db.Customers
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(c => c.LeadId == leadId, ct);
+
                     await transaction.RollbackAsync(ct);
-                    return Results.Ok(ToResponse(lead));
+                    return Results.Ok(ToResponse(lead, existingArchivedCustomer));
+                }
+
+                var hasCustomer = await db.Customers
+                    .AsNoTracking()
+                    .AnyAsync(c => c.LeadId == leadId, ct);
+
+                var archiveDecision = LeadConversionRules.EvaluateLeadArchive(lead, hasCustomer);
+                if (!archiveDecision.IsAllowed)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return LeadConversionRules.ToHttpResult(archiveDecision);
                 }
 
                 var blockingResult = await ValidateNoBlockingDownstreamRecordsForArchiveAsync(db, leadId, ct);
@@ -606,7 +722,20 @@ public static class LeadEndpoints
 
                 lead.IsActive = false;
                 lead.UpdatedAt = DateTime.UtcNow;
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.LeadArchived,
+                        AuditEntityTypes.Lead,
+                        lead.LeadId.ToString(),
+                        $"{lead.LeadCode} — {PersonNameFormatter.FormatFullName(lead.FirstName, lead.MiddleName, lead.LastName)}",
+                        $"Archived lead '{lead.LeadCode}'.",
+                        OldValues: new Dictionary<string, object?> { ["IsActive"] = true },
+                        NewValues: new Dictionary<string, object?> { ["IsActive"] = false }),
+                    ct);
                 await db.SaveChangesAsync(ct);
+
                 await transaction.CommitAsync(ct);
 
                 return Results.Ok(ToResponse(lead));
@@ -622,6 +751,7 @@ public static class LeadEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAdminAccess(currentUser, companyId);
@@ -696,17 +826,295 @@ public static class LeadEndpoints
                     });
                 }
 
+                var oldAgentId = lead.AssignedAgentUserId;
                 var now = DateTime.UtcNow;
                 lead.AssignedAgentUserId = agentUserId;
                 lead.AssignedAt = now;
                 lead.UpdatedAt = now;
 
+                var existingCustomer = await db.Customers
+                    .FirstOrDefaultAsync(c => c.LeadId == leadId, ct);
+
+                if (existingCustomer is not null)
+                {
+                    existingCustomer.AssignedAgentUserId = agentUserId;
+                    existingCustomer.UpdatedAt = now;
+
+                    var customerPayments = await db.CustomerPayments
+                        .Where(p => p.CustomerId == existingCustomer.CustomerId)
+                        .ToListAsync(ct);
+
+                    foreach (var payment in customerPayments)
+                    {
+                        payment.AssignedAgentUserId = agentUserId;
+                        payment.UpdatedAt = now;
+                    }
+                }
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.LeadReassigned,
+                        AuditEntityTypes.Lead,
+                        lead.LeadId.ToString(),
+                        $"{lead.LeadCode} — {PersonNameFormatter.FormatFullName(lead.FirstName, lead.MiddleName, lead.LastName)}",
+                        $"Reassigned lead '{lead.LeadCode}' to a company agent.",
+                        OldValues: new Dictionary<string, object?> { ["AssignedAgentUserId"] = oldAgentId },
+                        NewValues: new Dictionary<string, object?> { ["AssignedAgentUserId"] = agentUserId }),
+                    ct);
+
                 await db.SaveChangesAsync(ct);
+
                 await transaction.CommitAsync(ct);
 
-                return Results.Ok(ToResponse(lead));
+                return Results.Ok(ToResponse(lead, existingCustomer));
             }, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
+
+        // 7. Restore an archived lead (Admin: any company lead; Agent: own assigned leads only; preserves status/ownership; Serializable transaction)
+        leads.MapPatch("/{leadId:int}/restore", async (
+            int companyId,
+            int companyDatabaseId,
+            int leadId,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || leadId <= 0)
+            {
+                return Results.BadRequest(new { message = "companyId, companyDatabaseId and leadId must be positive integers." });
+            }
+
+            var userError = await ArchiveRestoreRules.ValidateActingUserEligibilityAsync(
+                masterDb, companyId, currentUser, cancellationToken);
+            if (userError is not null)
+            {
+                return userError;
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            {
+                var lead = await db.Leads
+                    .FirstOrDefaultAsync(l => l.LeadId == leadId, ct);
+
+                var decision = ArchiveRestoreRules.EvaluateLeadRestore(currentUser, companyId, lead);
+                if (!decision.IsAllowed)
+                {
+                    await transaction.RollbackAsync(ct);
+                    return ArchiveRestoreRules.ToHttpResult(decision);
+                }
+
+                ArchiveRestoreRules.ApplyRestore(lead!, DateTime.UtcNow);
+                var existingCustomer = await db.Customers
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(c => c.LeadId == leadId, ct);
+
+                await auditRecorder.AddAsync(
+                    db,
+                    currentUser,
+                    new AuditLogEntry(
+                        AuditActions.LeadRestored,
+                        AuditEntityTypes.Lead,
+                        lead!.LeadId.ToString(),
+                        $"{lead.LeadCode} — {PersonNameFormatter.FormatFullName(lead.FirstName, lead.MiddleName, lead.LastName)}",
+                        $"Restored archived lead '{lead.LeadCode}'.",
+                        OldValues: new Dictionary<string, object?> { ["IsActive"] = false },
+                        NewValues: new Dictionary<string, object?> { ["IsActive"] = true }),
+                    ct);
+
+                await db.SaveChangesAsync(ct);
+
+                await transaction.CommitAsync(ct);
+
+                return Results.Ok(ToResponse(lead!, existingCustomer));
+            }, cancellationToken);
+        });
+
+        // 8. Convert an active, Qualified Buyer or Seller lead into a Customer (Agent only; own assigned leads only; Serializable transaction)
+        leads.MapPost("/{leadId:int}/convert", async (
+            int companyId,
+            int companyDatabaseId,
+            int leadId,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            IRecordCodeGenerator recordCodeGenerator,
+            IAuditLogRecorder auditRecorder,
+            CancellationToken cancellationToken) =>
+        {
+            var actorDecision = LeadConversionRules.AuthorizeConversionActor(currentUser, companyId);
+            if (!actorDecision.IsAllowed)
+            {
+                return LeadConversionRules.ToHttpResult(actorDecision);
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || leadId <= 0)
+            {
+                return Results.BadRequest(new { message = "companyId, companyDatabaseId and leadId must be positive integers." });
+            }
+
+            var agentError = await LeadConversionRules.ValidateActingAgentEligibilityAsync(
+                masterDb,
+                companyId,
+                currentUser,
+                cancellationToken);
+
+            if (agentError is not null)
+            {
+                return agentError;
+            }
+
+            var auditActor = await auditRecorder.ResolveActorAsync(currentUser, cancellationToken);
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            {
+                // Acquire the Customer sequence application lock before taking Serializable key-range locks
+                // on Leads/Customers so concurrent conversions maintain a strict global lock order and
+                // cannot deadlock with another transaction holding RangeS-S while waiting for sp_getapplock.
+                await recordCodeGenerator.AcquireSequenceLockAsync(
+                    db,
+                    currentUser.CompanyId!.Value,
+                    RecordCodePrefixes.Customer,
+                    ct);
+
+                var lead = await db.Leads
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(l => l.LeadId == leadId, ct);
+
+                var hasExistingCustomer = lead is not null && await db.Customers
+                    .AsNoTracking()
+                    .AnyAsync(c => c.LeadId == leadId, ct);
+
+                var decision = LeadConversionRules.EvaluateConversion(
+                    currentUser,
+                    companyId,
+                    lead,
+                    hasExistingCustomer);
+
+                if (!decision.IsAllowed)
+                {
+                    await SafeRollbackAsync(transaction);
+                    return LeadConversionRules.ToHttpResult(decision);
+                }
+
+                var customerCode = await recordCodeGenerator.GenerateNextCodeAsync(
+                    db,
+                    currentUser.CompanyId!.Value,
+                    RecordCodePrefixes.Customer,
+                    ct);
+
+                var customer = LeadConversionRules.CreateCustomerFromLead(
+                    lead!,
+                    customerCode,
+                    currentUser.UserId!,
+                    DateTime.UtcNow);
+
+                db.Customers.Add(customer);
+
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException ex) when (IsDuplicateKeyError(ex))
+                {
+                    var conflictKind = LeadConversionRules.ClassifyUniqueConstraintConflict(
+                        ex.InnerException?.Message);
+
+                    await SafeRollbackAsync(transaction);
+                    db.ChangeTracker.Clear();
+
+                    if (conflictKind == LeadConversionRules.UniqueConstraintConflictKind.DuplicateCustomerCode)
+                    {
+                        return Results.Conflict(new
+                        {
+                            message = "Unable to generate a unique CustomerCode due to concurrent conversions. Please retry."
+                        });
+                    }
+
+                    return Results.Conflict(new
+                    {
+                        message = $"Lead with ID {leadId} has already been converted to a customer."
+                    });
+                }
+
+                auditRecorder.AddWithActor(
+                    db,
+                    auditActor,
+                    new AuditLogEntry(
+                        AuditActions.LeadConverted,
+                        AuditEntityTypes.Lead,
+                        lead!.LeadId.ToString(),
+                        $"{lead.LeadCode} -> {customer!.CustomerCode}",
+                        $"Converted lead '{lead.LeadCode}' to customer '{customer.CustomerCode}'.",
+                        NewValues: new Dictionary<string, object?>
+                        {
+                            ["LeadCode"] = lead.LeadCode,
+                            ["CustomerId"] = customer.CustomerId,
+                            ["CustomerCode"] = customer.CustomerCode,
+                            ["CustomerType"] = customer.CustomerType,
+                            ["CustomerName"] = PersonNameFormatter.FormatFullName(customer.FirstName, customer.MiddleName, customer.LastName),
+                        }));
+                await db.SaveChangesAsync(ct);
+
+                await transaction.CommitAsync(ct);
+
+                var response = CustomerEndpoints.ToResponse(customer!, lead!);
+                return Results.Created(
+                    $"/companies/{companyId}/databases/{companyDatabaseId}/customers/{customer!.CustomerId}",
+                    response);
+            }, cancellationToken, async ct =>
+            {
+                try
+                {
+                    var alreadyConverted = await db.Customers
+                        .AsNoTracking()
+                        .AnyAsync(c => c.LeadId == leadId, ct);
+
+                    if (alreadyConverted)
+                    {
+                        return Results.Conflict(new
+                        {
+                            message = $"Lead with ID {leadId} has already been converted to a customer."
+                        });
+                    }
+                }
+                catch
+                {
+                    // Fall back to the standard concurrency conflict response if rechecking state fails.
+                }
+
+                return null;
+            });
+        }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         return app;
     }
@@ -857,13 +1265,15 @@ public static class LeadEndpoints
     private static async Task<IResult> ExecuteSerializableAsync(
         TenantCRMdbContext db,
         Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task<IResult?>>? onRetriesExhausted = null)
     {
         for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
         {
+            IDbContextTransaction? transaction = null;
             try
             {
-                await using var transaction = await db.Database.BeginTransactionAsync(
+                transaction = await db.Database.BeginTransactionAsync(
                     IsolationLevel.Serializable,
                     cancellationToken);
 
@@ -871,14 +1281,28 @@ public static class LeadEndpoints
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                await SafeRollbackAsync(transaction);
                 throw;
             }
-            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
+            catch (Exception ex) when (IsTransientSerializationConflict(ex))
             {
+                await SafeRollbackAsync(transaction);
+                await SafeDisposeTransactionAsync(transaction);
+                transaction = null;
+                await SafeCloseConnectionAsync(db);
                 db.ChangeTracker.Clear();
 
                 if (attempt == MaxSerializableRetries)
                 {
+                    if (onRetriesExhausted is not null)
+                    {
+                        var exhaustedResult = await onRetriesExhausted(cancellationToken);
+                        if (exhaustedResult is not null)
+                        {
+                            return exhaustedResult;
+                        }
+                    }
+
                     return Results.Conflict(new
                     {
                         message = "Concurrency conflict: another concurrent update modified the lead or related records. Please retry."
@@ -889,6 +1313,7 @@ public static class LeadEndpoints
             }
             catch (DbUpdateConcurrencyException)
             {
+                await SafeRollbackAsync(transaction);
                 db.ChangeTracker.Clear();
 
                 return Results.Conflict(new
@@ -898,12 +1323,20 @@ public static class LeadEndpoints
             }
             catch (DbUpdateException ex) when (IsConstraintConflict(ex))
             {
+                await SafeRollbackAsync(transaction);
                 db.ChangeTracker.Clear();
 
                 return Results.Conflict(new
                 {
                     message = "Unable to save the lead update due to a database constraint conflict."
                 });
+            }
+            finally
+            {
+                if (transaction is not null)
+                {
+                    await SafeDisposeTransactionAsync(transaction);
+                }
             }
         }
 
@@ -913,12 +1346,82 @@ public static class LeadEndpoints
         });
     }
 
-    private static bool IsTransientSerializationDeadlock(Exception ex) =>
-        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
-        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
+    private static async Task SafeRollbackAsync(IDbContextTransaction? transaction)
+    {
+        if (transaction is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await transaction.RollbackAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Ignore rollback errors when the transaction was already rolled back or aborted by SQL Server.
+        }
+    }
+
+    private static async Task SafeDisposeTransactionAsync(IDbContextTransaction? transaction)
+    {
+        if (transaction is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await transaction.DisposeAsync();
+        }
+        catch
+        {
+            // Ignore dispose errors when a zombied transaction is torn down after SQL deadlock/abort.
+        }
+    }
+
+    private static async Task SafeCloseConnectionAsync(TenantCRMdbContext db)
+    {
+        try
+        {
+            await db.Database.CloseConnectionAsync();
+        }
+        catch
+        {
+            // Best-effort reset of pooled connection state between retry attempts.
+        }
+    }
+
+    private static bool ContainsSqlError(Exception? exception, params int[] errorNumbers)
+    {
+        for (var current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is SqlException sqlEx)
+            {
+                if (Array.IndexOf(errorNumbers, sqlEx.Number) >= 0)
+                {
+                    return true;
+                }
+
+                foreach (SqlError error in sqlEx.Errors)
+                {
+                    if (Array.IndexOf(errorNumbers, error.Number) >= 0)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    internal static bool IsTransientSerializationConflict(Exception ex) =>
+        ContainsSqlError(ex, SqlDeadlockErrorNumber, SqlLockTimeoutErrorNumber) ||
+        RecordCodeLockConcurrencyException.IsTransientException(ex);
 
     private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
+        ContainsSqlError(ex, 547, 2601, 2627);
 
     // Verifies that the target MasterCRM user exists, belongs to the specified company,
     // is active, is not currently locked out, and holds the Agent role.
@@ -1051,9 +1554,9 @@ public static class LeadEndpoints
     }
 
     private static (ValidatedLeadInput? Input, Dictionary<string, string> Errors) ValidateLeadInput(
-        string? rawLeadCode,
         string? rawLeadType,
         string? rawFirstName,
+        string? rawMiddleName,
         string? rawLastName,
         string? rawEmail,
         string? rawPhoneNumber,
@@ -1064,9 +1567,9 @@ public static class LeadEndpoints
     {
         var errors = new Dictionary<string, string>();
 
-        var leadCode = rawLeadCode?.Trim() ?? string.Empty;
         var leadType = rawLeadType?.Trim() ?? string.Empty;
         var firstName = rawFirstName?.Trim() ?? string.Empty;
+        var middleName = TrimOrNull(rawMiddleName);
         var lastName = rawLastName?.Trim() ?? string.Empty;
         var status = rawStatus?.Trim() ?? string.Empty;
 
@@ -1075,11 +1578,6 @@ public static class LeadEndpoints
         var source = TrimOrNull(rawSource);
         var notes = TrimOrNull(rawNotes);
         var assignedAgentUserId = TrimOrNull(rawAssignedAgentUserId);
-
-        if (leadCode.Length == 0)
-            errors["LeadCode"] = "LeadCode is required.";
-        else if (leadCode.Length > 50)
-            errors["LeadCode"] = "LeadCode cannot exceed 50 characters.";
 
         var matchedType = LeadTypes.All.FirstOrDefault(t =>
             string.Equals(t, leadType, StringComparison.OrdinalIgnoreCase));
@@ -1091,6 +1589,9 @@ public static class LeadEndpoints
             errors["FirstName"] = "FirstName is required.";
         else if (firstName.Length > 100)
             errors["FirstName"] = "FirstName cannot exceed 100 characters.";
+
+        if (middleName is not null && middleName.Length > 100)
+            errors["MiddleName"] = "MiddleName cannot exceed 100 characters.";
 
         if (lastName.Length == 0)
             errors["LastName"] = "LastName is required.";
@@ -1135,9 +1636,9 @@ public static class LeadEndpoints
 
         return (new ValidatedLeadInput
         {
-            LeadCode = leadCode,
             LeadType = matchedType!,
             FirstName = firstName,
+            MiddleName = middleName,
             LastName = lastName,
             Email = email,
             PhoneNumber = phoneNumber,
@@ -1155,14 +1656,22 @@ public static class LeadEndpoints
     }
 
     private static bool IsDuplicateKeyError(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 2601 or 2627 };
+        ContainsSqlError(ex, 2601, 2627);
 
-    private static LeadResponse ToResponse(Lead lead) => new()
+    private static LeadResponse ToResponse(Lead lead, Customer? customer = null) =>
+        ToResponse(lead, customer?.CustomerId, customer?.CustomerCode, customer?.ConvertedAt);
+
+    private static LeadResponse ToResponse(
+        Lead lead,
+        int? customerId,
+        string? customerCode,
+        DateTime? convertedAt) => new()
     {
         LeadId = lead.LeadId,
         LeadCode = lead.LeadCode,
         LeadType = lead.LeadType,
         FirstName = lead.FirstName,
+        MiddleName = lead.MiddleName,
         LastName = lead.LastName,
         Email = lead.Email,
         PhoneNumber = lead.PhoneNumber,
@@ -1173,7 +1682,11 @@ public static class LeadEndpoints
         AssignedAt = SpecifyUtc(lead.AssignedAt),
         IsActive = lead.IsActive,
         CreatedAt = SpecifyUtc(lead.CreatedAt),
-        UpdatedAt = SpecifyUtc(lead.UpdatedAt)
+        UpdatedAt = SpecifyUtc(lead.UpdatedAt),
+        IsConverted = customerId.HasValue,
+        CustomerId = customerId,
+        CustomerCode = customerCode,
+        ConvertedAt = SpecifyUtc(convertedAt)
     };
 
     private static DateTime SpecifyUtc(DateTime utcValue) =>

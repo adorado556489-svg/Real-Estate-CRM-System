@@ -8,6 +8,7 @@ using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
@@ -116,6 +117,7 @@ public static class OfferEndpoints
     public sealed class OfferResponse
     {
         public required int OfferId { get; init; }
+        public required string OfferCode { get; init; }
         public required int SalesOpportunityId { get; init; }
         public required decimal OfferAmount { get; init; }
         public required string Status { get; init; }
@@ -228,6 +230,8 @@ public static class OfferEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IRecordCodeGenerator recordCodeGenerator,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -345,9 +349,16 @@ public static class OfferEndpoints
                         return contextError;
                     }
 
+                    var offerCode = await recordCodeGenerator.GenerateNextCodeAsync(
+                        db,
+                        currentUser.CompanyId!.Value,
+                        RecordCodePrefixes.Offer,
+                        ct);
+
                     var now = DateTime.UtcNow;
                     var offer = new Offer
                     {
+                        OfferCode = offerCode,
                         SalesOpportunityId = opportunityId,
                         OfferAmount = input!.OfferAmount,
                         Status = OfferStatuses.Draft,
@@ -366,6 +377,28 @@ public static class OfferEndpoints
                     };
 
                     db.Offers.Add(offer);
+                    await db.SaveChangesAsync(ct);
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferCreated,
+                            AuditEntityTypes.Offer,
+                            offer.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Created draft offer '{offer.OfferCode}' for sales opportunity #{opportunityId}.",
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["OfferCode"] = offer.OfferCode,
+                                ["OfferAmount"] = offer.OfferAmount,
+                                ["Status"] = offer.Status,
+                                ["FinancingType"] = offer.FinancingType,
+                                ["ProposedClosingDate"] = offer.ProposedClosingDate,
+                                ["ExpirationDate"] = offer.ExpirationDate,
+                                ["TermsAndConditions"] = offer.TermsAndConditions,
+                            }),
+                        ct);
                     await db.SaveChangesAsync(ct);
 
                     var response = ToResponse(offer);
@@ -558,6 +591,7 @@ public static class OfferEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -707,12 +741,43 @@ public static class OfferEndpoints
                         return contextError;
                     }
 
+                    var oldValues = new Dictionary<string, object?>
+                    {
+                        ["OfferAmount"] = offer.OfferAmount,
+                        ["FinancingType"] = offer.FinancingType,
+                        ["ProposedClosingDate"] = offer.ProposedClosingDate,
+                        ["ExpirationDate"] = offer.ExpirationDate,
+                        ["TermsAndConditions"] = offer.TermsAndConditions,
+                    };
+
                     offer.OfferAmount = input!.OfferAmount;
                     offer.FinancingType = input.FinancingType;
                     offer.ProposedClosingDate = input.ProposedClosingDate;
                     offer.ExpirationDate = input.ExpirationDate;
                     offer.TermsAndConditions = input.TermsAndConditions;
                     offer.UpdatedAt = DateTime.UtcNow;
+
+                    var newValues = new Dictionary<string, object?>
+                    {
+                        ["OfferAmount"] = offer.OfferAmount,
+                        ["FinancingType"] = offer.FinancingType,
+                        ["ProposedClosingDate"] = offer.ProposedClosingDate,
+                        ["ExpirationDate"] = offer.ExpirationDate,
+                        ["TermsAndConditions"] = offer.TermsAndConditions,
+                    };
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferUpdated,
+                            AuditEntityTypes.Offer,
+                            offer.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Updated draft offer '{offer.OfferCode}' on sales opportunity #{opportunityId}.",
+                            OldValues: oldValues,
+                            NewValues: newValues),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -733,6 +798,7 @@ public static class OfferEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -902,6 +968,8 @@ public static class OfferEndpoints
                     }
 
                     var now = DateTime.UtcNow;
+                    string oldStatus = offer.Status;
+                    string oldOpportunityStage = opportunity.Stage;
                     offer.Status = OfferStatuses.Submitted;
                     offer.SubmittedAt = now;
                     offer.UpdatedAt = now;
@@ -913,6 +981,27 @@ public static class OfferEndpoints
                         opportunity.StageChangedAt = now;
                         opportunity.UpdatedAt = now;
                     }
+
+                    var oldValues = new Dictionary<string, object?> { ["Status"] = oldStatus };
+                    var newValues = new Dictionary<string, object?> { ["Status"] = offer.Status };
+                    if (!string.Equals(oldOpportunityStage, opportunity.Stage, StringComparison.Ordinal))
+                    {
+                        oldValues["OpportunityStage"] = oldOpportunityStage;
+                        newValues["OpportunityStage"] = opportunity.Stage;
+                    }
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferSubmitted,
+                            AuditEntityTypes.Offer,
+                            offer.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Submitted offer '{offer.OfferCode}' on sales opportunity #{opportunityId}.",
+                            OldValues: oldValues,
+                            NewValues: newValues),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -934,6 +1023,7 @@ public static class OfferEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1102,6 +1192,8 @@ public static class OfferEndpoints
                     }
 
                     var now = DateTime.UtcNow;
+                    string oldOfferStatus = offer.Status;
+                    string oldOpportunityStage = opportunity.Stage;
 
                     // 1-3. Mark target offer Accepted
                     offer.Status = OfferStatuses.Accepted;
@@ -1134,6 +1226,29 @@ public static class OfferEndpoints
                     opportunity.OutcomeNotes = outcomeNotes;
                     opportunity.UpdatedAt = now;
 
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferAccepted,
+                            AuditEntityTypes.Offer,
+                            offer.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Accepted offer '{offer.OfferCode}' for {offer.OfferAmount:C} and closed opportunity #{opportunityId} as Won.",
+                            OldValues: new Dictionary<string, object?>
+                            {
+                                ["Status"] = oldOfferStatus,
+                                ["OpportunityStage"] = oldOpportunityStage,
+                            },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["Status"] = offer.Status,
+                                ["OpportunityStage"] = opportunity.Stage,
+                                ["ClosedAmount"] = opportunity.ClosedAmount,
+                                ["DecisionNotes"] = offer.DecisionNotes,
+                            }),
+                        ct);
+
                     await db.SaveChangesAsync(ct);
 
                     var response = ToResponse(offer);
@@ -1154,6 +1269,7 @@ public static class OfferEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1290,10 +1406,28 @@ public static class OfferEndpoints
                     }
 
                     var now = DateTime.UtcNow;
+                    string oldStatus = offer.Status;
                     offer.Status = OfferStatuses.Rejected;
                     offer.RespondedAt = now;
                     offer.DecisionNotes = decisionNotes;
                     offer.UpdatedAt = now;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferRejected,
+                            AuditEntityTypes.Offer,
+                            offer.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Rejected offer '{offer.OfferCode}' on sales opportunity #{opportunityId}.",
+                            OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["Status"] = offer.Status,
+                                ["DecisionNotes"] = offer.DecisionNotes,
+                            }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -1315,6 +1449,7 @@ public static class OfferEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1455,10 +1590,28 @@ public static class OfferEndpoints
                     }
 
                     var now = DateTime.UtcNow;
+                    string oldStatus = offer.Status;
                     offer.Status = OfferStatuses.Withdrawn;
                     offer.WithdrawnAt = now;
                     offer.WithdrawalReason = withdrawalReason;
                     offer.UpdatedAt = now;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferWithdrawn,
+                            AuditEntityTypes.Offer,
+                            offer.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Withdrew offer '{offer.OfferCode}' on sales opportunity #{opportunityId}.",
+                            OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                            NewValues: new Dictionary<string, object?>
+                            {
+                                ["Status"] = offer.Status,
+                                ["WithdrawalReason"] = offer.WithdrawalReason,
+                            }),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -1480,6 +1633,7 @@ public static class OfferEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1611,12 +1765,32 @@ public static class OfferEndpoints
                         });
                     }
 
+                    string oldStatus = offer.Status;
                     offer.Status = OfferStatuses.Expired;
                     if (decisionNotes is not null)
                     {
                         offer.DecisionNotes = decisionNotes;
                     }
                     offer.UpdatedAt = DateTime.UtcNow;
+
+                    var newValues = new Dictionary<string, object?> { ["Status"] = offer.Status };
+                    if (decisionNotes is not null)
+                    {
+                        newValues["DecisionNotes"] = offer.DecisionNotes;
+                    }
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferExpired,
+                            AuditEntityTypes.Offer,
+                            offer.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Marked offer '{offer.OfferCode}' on sales opportunity #{opportunityId} as expired.",
+                            OldValues: new Dictionary<string, object?> { ["Status"] = oldStatus },
+                            NewValues: newValues),
+                        ct);
 
                     await db.SaveChangesAsync(ct);
 
@@ -1637,6 +1811,7 @@ public static class OfferEndpoints
             IAuthenticatedUserAccessor currentUser,
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1751,6 +1926,20 @@ public static class OfferEndpoints
 
                     offer.IsActive = false;
                     offer.UpdatedAt = DateTime.UtcNow;
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferArchived,
+                            AuditEntityTypes.Offer,
+                            offer.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Archived offer '{offer.OfferCode}' on sales opportunity #{opportunityId}.",
+                            OldValues: new Dictionary<string, object?> { ["IsActive"] = true },
+                            NewValues: new Dictionary<string, object?> { ["IsActive"] = false }),
+                        ct);
+
                     await db.SaveChangesAsync(ct);
 
                     var response = ToResponse(offer);
@@ -1760,6 +1949,152 @@ public static class OfferEndpoints
                 },
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
+
+        // 11. Restore an archived offer (Admin: any eligible offer; Agent: own eligible parent opportunity only; enforces hierarchy/lifecycle/unique indexes)
+        offers.MapPatch("/{offerId:int}/restore", async (
+            int companyId,
+            int companyDatabaseId,
+            int opportunityId,
+            int offerId,
+            IAuthenticatedUserAccessor currentUser,
+            MasterCRMdbContext masterDb,
+            ITenantDbContextFactory tenantDbContextFactory,
+            IAuditLogRecorder auditRecorder,
+            CancellationToken cancellationToken) =>
+        {
+            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            if (accessError is not null)
+            {
+                return accessError;
+            }
+
+            if (companyId <= 0 || companyDatabaseId <= 0 || opportunityId <= 0 || offerId <= 0)
+            {
+                return Results.BadRequest(new
+                {
+                    message = "companyId, companyDatabaseId, opportunityId and offerId must be positive integers."
+                });
+            }
+
+            var userError = await ArchiveRestoreRules.ValidateActingUserEligibilityAsync(
+                masterDb, companyId, currentUser, cancellationToken);
+            if (userError is not null)
+            {
+                return userError;
+            }
+
+            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+                tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
+
+            if (tenantError is not null)
+            {
+                return tenantError;
+            }
+
+            await using var db = tenantDb!;
+
+            return await ExecuteSerializableAsync(
+                db,
+                async (transaction, ct) =>
+                {
+                    var opportunity = await db.SalesOpportunities
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                    var offer = await db.Offers
+                        .FirstOrDefaultAsync(
+                            o => o.OfferId == offerId && o.SalesOpportunityId == opportunityId,
+                            ct);
+
+                    Lead? grandparentLead = null;
+                    Property? grandparentProperty = null;
+                    bool hasCompetingSubmitted = false;
+                    bool hasCompetingAccepted = false;
+                    bool hasCompetingWonProperty = false;
+
+                    if (opportunity is not null)
+                    {
+                        grandparentLead = await db.Leads
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(l => l.LeadId == opportunity.LeadId, ct);
+
+                        grandparentProperty = await db.Properties
+                            .AsNoTracking()
+                            .FirstOrDefaultAsync(p => p.PropertyId == opportunity.PropertyId, ct);
+
+                        hasCompetingSubmitted = await db.Offers
+                            .AsNoTracking()
+                            .AnyAsync(
+                                o => o.SalesOpportunityId == opportunityId
+                                  && o.OfferId != offerId
+                                  && o.IsActive
+                                  && o.Status == OfferStatuses.Submitted,
+                                ct);
+
+                        hasCompetingAccepted = await db.Offers
+                            .AsNoTracking()
+                            .AnyAsync(
+                                o => o.SalesOpportunityId == opportunityId
+                                  && o.OfferId != offerId
+                                  && o.IsActive
+                                  && o.Status == OfferStatuses.Accepted,
+                                ct);
+
+                        hasCompetingWonProperty = await db.SalesOpportunities
+                            .AsNoTracking()
+                            .AnyAsync(
+                                so => so.PropertyId == opportunity.PropertyId
+                                   && so.SalesOpportunityId != opportunityId
+                                   && so.IsActive
+                                   && so.Stage == SalesOpportunityStages.Won,
+                                ct);
+                    }
+
+                    var decision = ArchiveRestoreRules.EvaluateOfferRestore(
+                        currentUser,
+                        companyId,
+                        new ArchiveRestoreRules.OfferRestoreContext
+                        {
+                            ParentOpportunity = opportunity,
+                            Offer = offer,
+                            GrandparentLead = grandparentLead,
+                            GrandparentProperty = grandparentProperty,
+                            HasCompetingActiveSubmittedOffer = hasCompetingSubmitted,
+                            HasCompetingActiveAcceptedOffer = hasCompetingAccepted,
+                            HasCompetingActiveWonForProperty = hasCompetingWonProperty
+                        },
+                        DateOnly.FromDateTime(DateTime.UtcNow));
+
+                    if (!decision.IsAllowed)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return ArchiveRestoreRules.ToHttpResult(decision);
+                    }
+
+                    ArchiveRestoreRules.ApplyRestore(offer!, DateTime.UtcNow);
+                    await db.SaveChangesAsync(ct);
+
+                    await auditRecorder.AddAsync(
+                        db,
+                        currentUser,
+                        new AuditLogEntry(
+                            AuditActions.OfferRestored,
+                            AuditEntityTypes.Offer,
+                            offer!.OfferId.ToString(),
+                            $"{offer.OfferCode} (Opportunity #{opportunityId})",
+                            $"Restored archived offer '{offer.OfferCode}' on sales opportunity #{opportunityId}.",
+                            OldValues: new Dictionary<string, object?> { ["IsActive"] = false },
+                            NewValues: new Dictionary<string, object?> { ["IsActive"] = true }),
+                        ct);
+                    await db.SaveChangesAsync(ct);
+
+                    var response = ToResponse(offer!);
+                    await transaction.CommitAsync(ct);
+
+                    return Results.Ok(response);
+                },
+                cancellationToken);
+        });
 
         return app;
     }
@@ -2230,6 +2565,7 @@ public static class OfferEndpoints
     private static OfferResponse ToResponse(Offer offer) => new()
     {
         OfferId = offer.OfferId,
+        OfferCode = offer.OfferCode,
         SalesOpportunityId = offer.SalesOpportunityId,
         OfferAmount = offer.OfferAmount,
         Status = offer.Status,

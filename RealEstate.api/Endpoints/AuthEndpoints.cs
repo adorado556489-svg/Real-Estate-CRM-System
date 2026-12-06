@@ -39,6 +39,8 @@ public static class AuthEndpoints
 
         public required string FirstName { get; init; }
 
+        public string? MiddleName { get; init; }
+
         public required string LastName { get; init; }
 
         public required string Role { get; init; }
@@ -238,6 +240,7 @@ public static class AuthEndpoints
                     Email = userEmail,
                     PhoneNumber = user.PhoneNumber,
                     FirstName = user.FirstName,
+                    MiddleName = user.MiddleName,
                     LastName = user.LastName,
                     Role = canonicalRole,
                     IsActive = user.IsActive
@@ -279,6 +282,7 @@ public static class AuthEndpoints
                     u.Email,
                     u.PhoneNumber,
                     u.FirstName,
+                    u.MiddleName,
                     u.LastName,
                     u.CompanyId,
                     u.IsActive,
@@ -354,6 +358,7 @@ public static class AuthEndpoints
                     Email = userRecord.Email ?? string.Empty,
                     PhoneNumber = userRecord.PhoneNumber,
                     FirstName = userRecord.FirstName,
+                    MiddleName = userRecord.MiddleName,
                     LastName = userRecord.LastName,
                     Role = canonicalRole,
                     IsActive = userRecord.IsActive
