@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -12,92 +13,6 @@ public static class DashboardEndpoints
 {
     private const int MaxUpcomingAppointments = 5;
     private const int MaxRecentInteractions = 5;
-
-    public sealed class DashboardCategoryCount
-    {
-        public required string Key { get; init; }
-        public required int Count { get; init; }
-    }
-
-    public sealed class DashboardPropertiesSummary
-    {
-        public required int TotalActive { get; init; }
-        public required IReadOnlyList<DashboardCategoryCount> ByListingStatus { get; init; }
-        public int? PendingApprovalCount { get; init; }
-    }
-
-    public sealed class DashboardLeadsSummary
-    {
-        public required int TotalActive { get; init; }
-        public required IReadOnlyList<DashboardCategoryCount> ByStatus { get; init; }
-        public required IReadOnlyList<DashboardCategoryCount> ByType { get; init; }
-    }
-
-    public sealed class DashboardSalesOpportunitiesSummary
-    {
-        public required int TotalActive { get; init; }
-        public required IReadOnlyList<DashboardCategoryCount> ByStage { get; init; }
-        public required int WonCount { get; init; }
-        public required int LostCount { get; init; }
-        public required decimal WonTotalValue { get; init; }
-    }
-
-    public sealed class DashboardUpcomingAppointmentItem
-    {
-        public required int ViewingAppointmentId { get; init; }
-        public required DateTime ScheduledStartAt { get; init; }
-        public required DateTime ScheduledEndAt { get; init; }
-        public required string Status { get; init; }
-        public required int PropertyId { get; init; }
-        public required string PropertyCode { get; init; }
-        public required string PropertyName { get; init; }
-        public required int LeadId { get; init; }
-        public required string LeadCode { get; init; }
-        public required string LeadFullName { get; init; }
-        public required string AssignedAgentUserId { get; init; }
-    }
-
-    public sealed class DashboardFollowUpSummary
-    {
-        public required int PendingCount { get; init; }
-        public required int OverduePendingCount { get; init; }
-        public required int DueTodayCount { get; init; }
-    }
-
-    public sealed class DashboardRecentInteractionItem
-    {
-        public required int CustomerInteractionId { get; init; }
-        public required int LeadId { get; init; }
-        public required string LeadCode { get; init; }
-        public required string LeadFullName { get; init; }
-        public required DateTime InteractionDate { get; init; }
-        public required string InteractionType { get; init; }
-        public string? Subject { get; init; }
-        public string? Outcome { get; init; }
-    }
-
-    public sealed class DashboardAppliedFiltersResponse
-    {
-        public DateOnly? DateFrom { get; init; }
-        public DateOnly? DateTo { get; init; }
-        public string? AssignedAgentUserId { get; init; }
-        public string? PropertyType { get; init; }
-        public required string Scope { get; init; }
-    }
-
-    public sealed class DashboardSummaryResponse
-    {
-        public required DateTime GeneratedAtUtc { get; init; }
-        public required DashboardPropertiesSummary Properties { get; init; }
-        public required DashboardLeadsSummary Leads { get; init; }
-        public required DashboardSalesOpportunitiesSummary SalesOpportunities { get; init; }
-        public required IReadOnlyList<DashboardUpcomingAppointmentItem> UpcomingAppointments { get; init; }
-        public int UpcomingAppointmentsTotalCount { get; init; }
-        public required DashboardFollowUpSummary FollowUpSummary { get; init; }
-        public required IReadOnlyList<DashboardRecentInteractionItem> RecentInteractions { get; init; }
-        public IReadOnlyList<string> AvailablePropertyTypes { get; init; } = Array.Empty<string>();
-        public DashboardAppliedFiltersResponse? AppliedFilters { get; init; }
-    }
 
     private sealed class UpcomingAppointmentProjection
     {
@@ -166,7 +81,7 @@ public static class DashboardEndpoints
 
             var criteria = validation.Criteria!;
 
-            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+            var (tenantDb, tenantError) = await TenantEndpointHelper.CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
 
             if (tenantError is not null)
@@ -448,67 +363,6 @@ public static class DashboardEndpoints
         });
 
         return app;
-    }
-
-    private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(
-        ITenantDbContextFactory tenantDbContextFactory,
-        int companyId,
-        int companyDatabaseId,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var tenantDb = await tenantDbContextFactory.CreateDbContextAsync(
-                companyId,
-                companyDatabaseId,
-                cancellationToken);
-
-            return (tenantDb, null);
-        }
-        catch (TenantAuthenticationRequiredException)
-        {
-            return (null, Results.Unauthorized());
-        }
-        catch (TenantAccessForbiddenException)
-        {
-            return (null, Results.Json(
-                new { message = "Forbidden: you do not have permission to access resources belonging to another company." },
-                statusCode: StatusCodes.Status403Forbidden));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("No active tenant database registration", StringComparison.Ordinal))
-        {
-            return (null, Results.NotFound(new
-            {
-                message = "The requested tenant database registration does not exist or is inactive."
-            }));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Multiple active tenant database registrations", StringComparison.Ordinal))
-        {
-            return (null, Results.BadRequest(new
-            {
-                message = "Multiple active tenant database registrations exist for this company. Specify an explicit companyDatabaseId."
-            }));
-        }
-        catch (TenantConfigurationException)
-        {
-            return (null, Results.Json(
-                new { message = "Tenant database configuration is incomplete or unavailable." },
-                statusCode: StatusCodes.Status500InternalServerError));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("is not configured under", StringComparison.Ordinal) ||
-                                                   ex.Message.Contains("is missing on tenant database registration", StringComparison.Ordinal))
-        {
-            return (null, Results.Json(
-                new { message = "Tenant database configuration is incomplete or unavailable." },
-                statusCode: StatusCodes.Status500InternalServerError));
-        }
-        catch (InvalidOperationException)
-        {
-            return (null, Results.BadRequest(new
-            {
-                message = "Unable to resolve the target tenant database request."
-            }));
-        }
     }
 
     private static IReadOnlyList<DashboardCategoryCount> OrderCategoryCounts(

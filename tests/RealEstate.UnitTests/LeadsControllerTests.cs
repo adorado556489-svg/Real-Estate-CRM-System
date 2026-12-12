@@ -83,6 +83,12 @@ public sealed class LeadsControllerTests
         public Task<CustomerDto> GetCustomerByLeadAsync(int leadId, CancellationToken ct) =>
             OnGetCustomerByLeadAsync is not null ? OnGetCustomerByLeadAsync(leadId, ct) : Task.FromResult(new CustomerDto { CustomerId = 50, LeadId = leadId, CustomerCode = "CUS-050" });
 
+        public Task<PaginatedCustomersDto> GetCustomersAsync(CustomerQuery? query, CancellationToken ct) =>
+            Task.FromResult(new PaginatedCustomersDto());
+
+        public Task<LeadDto> UpdateLeadReferralAsync(int leadId, UpdateLeadReferralDto request, CancellationToken ct) =>
+            Task.FromResult(MakeLead(leadId, $"LD-{leadId:000}", "Updated Referral"));
+
         public Task<List<BuyerInquiryDto>> GetInquiriesAsync(int leadId, CancellationToken ct) =>
             OnGetInquiriesAsync is not null ? OnGetInquiriesAsync(leadId, ct) : Task.FromResult(new List<BuyerInquiryDto>());
 

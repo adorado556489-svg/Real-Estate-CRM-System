@@ -16,6 +16,8 @@ namespace RealEstate.infrastructure.data
 
         public DbSet<Device> Devices => Set<Device>();
 
+        public DbSet<PlatformAuditLog> PlatformAuditLogs => Set<PlatformAuditLog>();
+
         public MasterCRMdbContext(DbContextOptions<MasterCRMdbContext> options) : base(options) { }
 
         protected override void OnModelCreating(ModelBuilder builder)
@@ -124,9 +126,61 @@ namespace RealEstate.infrastructure.data
                     .WithMany()
                     .HasForeignKey(x => x.CompanyId)
                     .OnDelete(DeleteBehavior.Restrict)
-                    .IsRequired();
+                    .IsRequired(false);
 
                 entity.HasIndex(x => x.CompanyId);
+            });
+
+            builder.Entity<PlatformAuditLog>(entity =>
+            {
+                entity.HasKey(x => x.PlatformAuditLogId);
+
+                entity.Property(x => x.ActorUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.ActorDisplayName)
+                    .HasMaxLength(200)
+                    .IsRequired();
+
+                entity.Property(x => x.ActorEmail)
+                    .HasMaxLength(256);
+
+                entity.Property(x => x.ActorRole)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.Action)
+                    .HasMaxLength(60)
+                    .IsRequired();
+
+                entity.Property(x => x.EntityType)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.EntityId)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.TargetCompanyId);
+
+                entity.Property(x => x.EntityDisplayLabel)
+                    .HasMaxLength(200);
+
+                entity.Property(x => x.Description)
+                    .HasMaxLength(500)
+                    .IsRequired();
+
+                entity.Property(x => x.OldValues);
+
+                entity.Property(x => x.NewValues);
+
+                entity.Property(x => x.CreatedAtUtc)
+                    .HasDefaultValueSql("SYSUTCDATETIME()")
+                    .IsRequired();
+
+                entity.HasIndex(x => x.CreatedAtUtc);
+                entity.HasIndex(x => new { x.TargetCompanyId, x.CreatedAtUtc });
             });
 
         }

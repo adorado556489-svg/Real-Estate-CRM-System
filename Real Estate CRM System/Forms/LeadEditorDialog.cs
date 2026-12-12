@@ -1,8 +1,9 @@
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -17,13 +18,8 @@ internal static class LeadDialogHelper
             return minHeight;
         }
 
-        var measured = TextRenderer.MeasureText(
-            text,
-            font,
-            new Size(Math.Max(owner.Px(120), width), int.MaxValue),
-            TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
-
-        return Math.Max(minHeight, measured.Height + owner.Px(verticalPadding));
+        int measuredH = TextDraw.MeasureWrapped(text, font, Math.Max(owner.Px(16), width)).Height;
+        return Math.Max(minHeight, measuredH + owner.Px(verticalPadding));
     }
 
     public static string FormatTimestamp(DateTime? timestamp)
@@ -117,7 +113,11 @@ public sealed class LeadEditorDialog : Form
     private readonly TextBox _txtEmail;
     private readonly TextBox _txtPhone;
     private readonly ComboBox _cmbSource;
+    private readonly ComboBox _cmbReferrer;
+    private readonly TextBox _txtReferralNotes;
     private readonly TextBox _txtNotes;
+    private readonly int? _originalReferredByCustomerId;
+    private bool _isLoadingReferrers;
 
     private readonly Panel _infoBanner;
     private readonly Label _lblInfo;
@@ -181,6 +181,7 @@ public sealed class LeadEditorDialog : Form
         };
         _cmbType.Items.AddRange(LeadTypes.All);
         SelectMatchingItem(_cmbType, existing?.LeadType ?? LeadTypes.Buyer);
+        GridStyler.ConfigureAutoDropDownWidth(_cmbType, this);
 
         _cmbStatus = new ComboBox
         {
@@ -191,6 +192,7 @@ public sealed class LeadEditorDialog : Form
         };
         _cmbStatus.Items.AddRange(LeadStatuses.All);
         SelectMatchingItem(_cmbStatus, existing?.Status ?? LeadStatuses.New);
+        GridStyler.ConfigureAutoDropDownWidth(_cmbStatus, this);
 
         _txtFirstName = new TextBox
         {
@@ -253,6 +255,46 @@ public sealed class LeadEditorDialog : Form
         };
         _cmbSource.Items.AddRange(SourceSuggestions);
         _cmbSource.Text = existing?.Source ?? string.Empty;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbSource, this);
+
+        _originalReferredByCustomerId = existing?.ReferredByCustomerId;
+        _cmbReferrer = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Font = bodyFont,
+            BackColor = Theme.White,
+            ForeColor = Theme.TextPrimary,
+        };
+        _cmbReferrer.Items.Add(new ReferrerCustomerOptionDto { CustomerId = null, DisplayText = "(None — No Referrer)" });
+        if (existing?.ReferredByCustomerId.HasValue == true)
+        {
+            _cmbReferrer.Items.Add(new ReferrerCustomerOptionDto
+            {
+                CustomerId = existing.ReferredByCustomerId.Value,
+                CustomerCode = existing.ReferredByCustomerCode ?? string.Empty,
+                DisplayText = !string.IsNullOrWhiteSpace(existing.ReferredByCustomerCode)
+                    ? $"{existing.ReferredByCustomerCode} (Current)"
+                    : $"Customer #{existing.ReferredByCustomerId.Value} (Current)",
+            });
+            _cmbReferrer.SelectedIndex = 1;
+        }
+        else
+        {
+            _cmbReferrer.SelectedIndex = 0;
+        }
+        _cmbReferrer.SelectedIndexChanged += (_, _) => SyncReferralNotesState();
+        GridStyler.ConfigureAutoDropDownWidth(_cmbReferrer, this);
+
+        _txtReferralNotes = new TextBox
+        {
+            MaxLength = 500,
+            Font = bodyFont,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Theme.White,
+            ForeColor = Theme.TextPrimary,
+            Text = existing?.ReferralNotes ?? string.Empty,
+            PlaceholderText = "Optional referral context...",
+        };
 
         _txtNotes = new TextBox
         {
@@ -324,14 +366,17 @@ public sealed class LeadEditorDialog : Form
             _txtEmail,
             _txtPhone,
             _cmbSource,
+            _cmbReferrer,
+            _txtReferralNotes,
             _txtNotes,
             _infoBanner,
             _errorBanner,
         ]);
         _shell.FooterPanel.Controls.AddRange([_btnCancel, _btnSave]);
         _validation = new FieldValidationFeedback(_shell);
-        _validation.AttachAutoClear(_txtCode, _cmbType, _cmbStatus, _txtFirstName, _txtMiddleName, _txtLastName, _txtEmail, _txtPhone, _cmbSource, _txtNotes);
+        _validation.AttachAutoClear(_txtCode, _cmbType, _cmbStatus, _txtFirstName, _txtMiddleName, _txtLastName, _txtEmail, _txtPhone, _cmbSource, _cmbReferrer, _txtReferralNotes, _txtNotes);
 
+        SyncReferralNotesState();
         LayoutControls();
     }
 
@@ -388,11 +433,13 @@ public sealed class LeadEditorDialog : Form
         DrawLabel(g, labelFont, "Email (Email or Phone req.)", _txtEmail.Left, _txtEmail.Top - this.Px(20), _txtEmail.Width);
         DrawLabel(g, labelFont, "Phone Number", _txtPhone.Left, _txtPhone.Top - this.Px(20), _txtPhone.Width);
         DrawLabel(g, labelFont, "Source (Optional)", _cmbSource.Left, _cmbSource.Top - this.Px(20), _cmbSource.Width);
+        DrawLabel(g, labelFont, "Referred By Customer (Optional)", _cmbReferrer.Left, _cmbReferrer.Top - this.Px(20), _cmbReferrer.Width);
+        DrawLabel(g, labelFont, "Referral Notes (Optional)", _txtReferralNotes.Left, _txtReferralNotes.Top - this.Px(20), _txtReferralNotes.Width);
         DrawLabel(g, labelFont, "Notes (Optional)", _txtNotes.Left, _txtNotes.Top - this.Px(20), _txtNotes.Width);
     }
 
     private void DrawLabel(Graphics g, Font font, string text, int x, int y, int width) =>
-        TextDraw.Draw(g, text, font, new Rectangle(x, y, Math.Max(width, this.Px(110)), this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, text, font, new Rectangle(x, y, Math.Max(this.Px(40), width), this.Px(18)), Theme.TextSecondary);
 
     private void LayoutControls()
     {
@@ -431,6 +478,10 @@ public sealed class LeadEditorDialog : Form
                 _cmbSource.Bounds = new Rectangle(pad, y, width, this.Px(30));
 
                 y += this.Px(56);
+                _cmbReferrer.Bounds = new Rectangle(pad, y, halfW, this.Px(30));
+                _txtReferralNotes.Bounds = new Rectangle(_cmbReferrer.Right + gap, y, halfLastW, this.Px(30));
+
+                y += this.Px(56);
                 _txtNotes.Bounds = new Rectangle(pad, y, width, this.Px(74));
 
                 y = _txtNotes.Bottom + this.Px(14);
@@ -459,10 +510,87 @@ public sealed class LeadEditorDialog : Form
             });
     }
 
-    protected override void OnShown(EventArgs e)
+    protected override async void OnShown(EventArgs e)
     {
         base.OnShown(e);
         AcceptButton = null;
+        await LoadEligibleReferrersAsync();
+    }
+
+    private async Task LoadEligibleReferrersAsync()
+    {
+        if (_isLoadingReferrers || IsDisposed)
+        {
+            return;
+        }
+
+        _isLoadingReferrers = true;
+        _cmbReferrer.Enabled = false;
+        try
+        {
+            var options = await _controller.GetReferrerCustomerOptionsAsync(_existing?.LeadId, _dialogCts.Token);
+            if (IsDisposed)
+            {
+                return;
+            }
+
+            int? selectedId = (_cmbReferrer.SelectedItem as ReferrerCustomerOptionDto)?.CustomerId ?? _originalReferredByCustomerId;
+            _cmbReferrer.Items.Clear();
+            _cmbReferrer.Items.Add(new ReferrerCustomerOptionDto { CustomerId = null, DisplayText = "(None — No Referrer)" });
+
+            int selectedIdx = 0;
+            foreach (var opt in options)
+            {
+                int idx = _cmbReferrer.Items.Add(opt);
+                if (selectedId.HasValue && opt.CustomerId == selectedId.Value)
+                {
+                    selectedIdx = idx;
+                }
+            }
+
+            if (selectedId.HasValue && selectedIdx == 0)
+            {
+                int currentIdx = _cmbReferrer.Items.Add(new ReferrerCustomerOptionDto
+                {
+                    CustomerId = selectedId.Value,
+                    CustomerCode = _existing?.ReferredByCustomerCode ?? string.Empty,
+                    DisplayText = !string.IsNullOrWhiteSpace(_existing?.ReferredByCustomerCode)
+                        ? $"{_existing.ReferredByCustomerCode} (Current)"
+                        : $"Customer #{selectedId.Value} (Current)",
+                });
+                selectedIdx = currentIdx;
+            }
+
+            _cmbReferrer.SelectedIndex = selectedIdx;
+            GridStyler.ConfigureAutoDropDownWidth(_cmbReferrer, this);
+        }
+        catch (OperationCanceledException) when (_dialogCts.IsCancellationRequested)
+        {
+        }
+        catch
+        {
+            // Keep existing selection fallback if referrer lookup temporarily fails.
+        }
+        finally
+        {
+            _isLoadingReferrers = false;
+            if (!IsDisposed)
+            {
+                _cmbReferrer.Enabled = !_isSaving;
+                SyncReferralNotesState();
+            }
+        }
+    }
+
+    private void SyncReferralNotesState()
+    {
+        int? referrerId = (_cmbReferrer.SelectedItem as ReferrerCustomerOptionDto)?.CustomerId;
+        bool hasReferrer = referrerId.HasValue;
+        _txtReferralNotes.Enabled = !_isSaving && hasReferrer;
+        if (!hasReferrer)
+        {
+            _txtReferralNotes.Clear();
+        }
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -552,6 +680,15 @@ public sealed class LeadEditorDialog : Form
             _validation.MarkInvalid(_cmbSource);
         }
 
+        int? selectedReferrerId = (_cmbReferrer.SelectedItem as ReferrerCustomerOptionDto)?.CustomerId;
+        string? referralNotes = null;
+        if (selectedReferrerId.HasValue &&
+            !InputValidation.ValidateOptionalText(_txtReferralNotes.Text, "Referral Notes", 500, out referralNotes, out string? refNotesErr))
+        {
+            clientErrors.Add($"• {refNotesErr}");
+            _validation.MarkInvalid(_txtReferralNotes);
+        }
+
         if (!InputValidation.ValidateOptionalText(_txtNotes.Text, "Notes", 1000, out string? notes, out string? notesErr, allowMultiline: true))
         {
             clientErrors.Add($"• {notesErr}");
@@ -614,6 +751,9 @@ public sealed class LeadEditorDialog : Form
             PhoneNumber = phone,
             Source = source,
             Notes = notes,
+            ReferredByCustomerId = selectedReferrerId,
+            ReferralNotes = selectedReferrerId.HasValue ? referralNotes : null,
+            ClearReferral = _existing is not null && _originalReferredByCustomerId.HasValue && !selectedReferrerId.HasValue,
         };
 
         _isSaving = true;
@@ -663,6 +803,8 @@ public sealed class LeadEditorDialog : Form
                     ["Email"] = _txtEmail,
                     ["PhoneNumber"] = _txtPhone,
                     ["Source"] = _cmbSource,
+                    ["ReferredByCustomerId"] = _cmbReferrer,
+                    ["ReferralNotes"] = _txtReferralNotes,
                     ["Notes"] = _txtNotes,
                 });
                 if (!focused && ex.IsConflict)
@@ -702,6 +844,8 @@ public sealed class LeadEditorDialog : Form
         _txtEmail.Enabled = enabled;
         _txtPhone.Enabled = enabled;
         _cmbSource.Enabled = enabled;
+        _cmbReferrer.Enabled = enabled && !_isLoadingReferrers;
+        SyncReferralNotesState();
         _txtNotes.Enabled = enabled;
         _btnSave.Enabled = enabled;
         _btnCancel.Enabled = enabled;
@@ -817,6 +961,7 @@ public sealed class AssignAgentDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbAgent, this);
 
         _lblHint = new Label
         {

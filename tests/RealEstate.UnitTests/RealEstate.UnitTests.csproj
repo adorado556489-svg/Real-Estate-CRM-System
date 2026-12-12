@@ -22,26 +22,37 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Include="..\..\Real Estate CRM System\Common\ActionConfirmationGuard.cs" Link="Desktop\ActionConfirmationGuard.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Common\CsvExportWriter.cs" Link="Desktop\CsvExportWriter.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Common\DashboardFilterState.cs" Link="Desktop\DashboardFilterState.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Common\InputValidation.cs" Link="Desktop\InputValidation.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Common\ReportCsvExporter.cs" Link="Desktop\ReportCsvExporter.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Common\ReportGraphAnalytics.cs" Link="Desktop\ReportGraphAnalytics.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Common\RetentionPeriodHelper.cs" Link="Desktop\RetentionPeriodHelper.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Common\UiAlignmentRules.cs" Link="Desktop\UiAlignmentRules.cs" />
     <Compile Include="..\..\Real Estate CRM System\Navigation\PageCatalog.cs" Link="Desktop\PageCatalog.cs" />
     <Compile Include="..\..\Real Estate CRM System\Styling\Glyphs.cs" Link="Desktop\Glyphs.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Styling\UiAlignmentRules.cs" Link="Desktop\UiAlignmentRules.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\AgentsUsersController.cs" Link="Desktop\AgentsUsersController.cs" />
     <Compile Include="..\..\Real Estate CRM System\Controllers\AppointmentsController.cs" Link="Desktop\AppointmentsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\ArchivedRecordsController.cs" Link="Desktop\ArchivedRecordsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\AuditLogsController.cs" Link="Desktop\AuditLogsController.cs" />
     <Compile Include="..\..\Real Estate CRM System\Controllers\CommissionsController.cs" Link="Desktop\CommissionsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\CustomerDocumentsController.cs" Link="Desktop\CustomerDocumentsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\CustomersController.cs" Link="Desktop\CustomersController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\DashboardController.cs" Link="Desktop\DashboardController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\FollowUpsController.cs" Link="Desktop\FollowUpsController.cs" />
     <Compile Include="..\..\Real Estate CRM System\Controllers\LeadsController.cs" Link="Desktop\LeadsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\LoginController.cs" Link="Desktop\LoginController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\LoyaltyController.cs" Link="Desktop\LoyaltyController.cs" />
     <Compile Include="..\..\Real Estate CRM System\Controllers\PaymentsController.cs" Link="Desktop\PaymentsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\PlatformCompaniesController.cs" Link="Desktop\PlatformCompaniesController.cs" />
     <Compile Include="..\..\Real Estate CRM System\Controllers\PropertiesController.cs" Link="Desktop\PropertiesController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\ReportsController.cs" Link="Desktop\ReportsController.cs" />
     <Compile Include="..\..\Real Estate CRM System\Controllers\SalesController.cs" Link="Desktop\SalesController.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Models\AuditLogModels.cs" Link="Desktop\AuditLogModels.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Controllers\SettingsController.cs" Link="Desktop\SettingsController.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Models\*.cs" Link="Desktop\Models\%(Filename)%(Extension)" />
+    <Compile Include="..\..\Real Estate CRM System\Services\ActionConfirmationGuard.cs" Link="Desktop\ActionConfirmationGuard.cs" />
     <Compile Include="..\..\Real Estate CRM System\Services\ApiConnectionSettings.cs" Link="Desktop\ApiConnectionSettings.cs" />
-    <Compile Include="..\..\Real Estate CRM System\Services\ApiDtos.cs" Link="Desktop\ApiDtos.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\AppInfo.cs" Link="Desktop\AppInfo.cs" />
     <Compile Include="..\..\Real Estate CRM System\Services\CrmApiClient.cs" Link="Desktop\CrmApiClient.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\CsvExportWriter.cs" Link="Desktop\CsvExportWriter.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\InputValidation.cs" Link="Desktop\InputValidation.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\ReportCsvExporter.cs" Link="Desktop\ReportCsvExporter.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\ReportGraphAnalytics.cs" Link="Desktop\ReportGraphAnalytics.cs" />
+    <Compile Include="..\..\Real Estate CRM System\Services\TemporaryPreviewFileManager.cs" Link="Desktop\TemporaryPreviewFileManager.cs" />
     <Compile Include="..\..\Real Estate CRM System\Services\UserSession.cs" Link="Desktop\UserSession.cs" />
   </ItemGroup>
 

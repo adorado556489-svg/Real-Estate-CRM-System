@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -171,6 +171,7 @@ public sealed class AppointmentEditorDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbLead, this);
 
         _cmbProperty = new ComboBox
         {
@@ -179,6 +180,7 @@ public sealed class AppointmentEditorDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbProperty, this);
 
         DateTime initialStartLocal;
         DateTime initialEndLocal;

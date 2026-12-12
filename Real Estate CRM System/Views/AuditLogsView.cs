@@ -1,4 +1,3 @@
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
@@ -37,15 +36,14 @@ public sealed class AuditLogsView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("Timestamp", 150, 118f),
-        new("Actor", 168, 138f),
-        new("Action", 148, 118f),
-        new("Module", 136, 108f),
-        new("Target", 172, 146f),
-        new("Description", 240, 272f),
+        new("Timestamp", 166, 126f),
+        new("Actor", 176, 144f),
+        new("Action", 162, 126f),
+        new("Module", 142, 112f),
+        new("Target", 184, 152f),
+        new("Description", 250, 272f),
     ];
 
-    private readonly CrmApiClient _api;
     private readonly AuditLogsController _controller;
     private readonly CancellationTokenSource _viewCts = new();
     private readonly System.Windows.Forms.Timer _searchDebounceTimer;
@@ -101,9 +99,13 @@ public sealed class AuditLogsView : UserControl, IScrollHost
     private int _scrollOffset;
 
     public AuditLogsView(CrmApiClient api)
+        : this(new AuditLogsController(api ?? throw new ArgumentNullException(nameof(api))))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
-        _controller = new AuditLogsController(api);
+    }
+
+    public AuditLogsView(AuditLogsController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 320 };
         _searchDebounceTimer.Tick += async (_, _) =>
@@ -401,14 +403,18 @@ public sealed class AuditLogsView : UserControl, IScrollHost
         }
     }
 
-    private static ComboBox CreateFilterDropdown() => new()
+    private ComboBox CreateFilterDropdown()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
-        FlatStyle = FlatStyle.Standard,
-        BackColor = Theme.White,
-        ForeColor = Theme.TextPrimary,
-        DropDownWidth = 240,
-    };
+        var combo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Standard,
+            BackColor = Theme.White,
+            ForeColor = Theme.TextPrimary,
+        };
+        GridStyler.ConfigureAutoDropDownWidth(combo, this);
+        return combo;
+    }
 
     private void BuildColumns()
     {
@@ -755,20 +761,7 @@ public sealed class AuditLogsView : UserControl, IScrollHost
 
     private void UpdateSubtitle()
     {
-        var company = _api.Session.Company;
-        string companyText = company is not null && !string.IsNullOrWhiteSpace(company.CompanyName)
-            ? company.CompanyName
-            : "Active Company";
-
-        int? dbId = _api.Session.ActiveCompanyDatabaseId;
-        var dbSummary = dbId.HasValue
-            ? _api.Session.TenantDatabases.FirstOrDefault(db => db.CompanyDatabaseId == dbId.Value)
-            : null;
-        string dbText = dbSummary is not null && !string.IsNullOrWhiteSpace(dbSummary.CompanyName)
-            ? dbSummary.CompanyName
-            : dbId.HasValue ? $"Database {dbId.Value}" : "Tenant Database";
-
-        _pageTitle.Subtitle = $"{companyText} • {dbText} — Admin-only audit log explorer";
+        _pageTitle.Subtitle = _controller.BuildHeaderSubtitle();
     }
 
     private async Task ResetAllFiltersAsync()
@@ -815,12 +808,12 @@ public sealed class AuditLogsView : UserControl, IScrollHost
 
     public async Task LoadAuditLogsAsync()
     {
-        if (IsDisposed || !_api.Session.IsAuthenticated || !_api.Session.ActiveCompanyDatabaseId.HasValue)
+        if (IsDisposed || !_controller.HasActiveSession)
         {
             return;
         }
 
-        if (!_api.Session.IsAdmin)
+        if (!_controller.IsAdmin)
         {
             ShowBanner("Audit Logs are restricted to company Administrators.", BannerKind.Error, showRetry: false);
             return;
@@ -845,54 +838,26 @@ public sealed class AuditLogsView : UserControl, IScrollHost
             UpdateSubtitle();
 
             AuditLogFilterModel filter = BuildFilterModel();
-            string? validationError = AuditLogsController.ValidateFilter(filter);
-            if (validationError is not null)
-            {
-                ShowBanner(validationError, BannerKind.Error, showRetry: false);
-                return;
-            }
-
-            AuditLogPageModel pageModel = await _controller.LoadPageAsync(filter, cts.Token);
-            if (IsDisposed || cts.IsCancellationRequested)
+            AuditLogPageLoadResult result = await _controller.LoadAuditLogsPageAsync(filter, cts.Token);
+            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired || result.IsSessionInactive)
             {
                 return;
             }
 
-            if (pageModel.TotalPages > 0 && _currentPage > pageModel.TotalPages)
+            if (!result.Succeeded || result.Page is null)
             {
-                _currentPage = pageModel.TotalPages;
-                _isLoading = false;
-                await LoadAuditLogsAsync();
+                _hasLoadError = result.CanRetry;
+                ShowBanner(result.ErrorMessage ?? "Unable to load audit logs.", BannerKind.Error, showRetry: result.CanRetry);
                 return;
             }
 
-            _lastPage = pageModel;
-            _pageItems = pageModel.Items.ToList();
-            PopulateActorOptions(pageModel.AvailableActors);
+            _currentPage = result.Page.Page;
+            _lastPage = result.Page;
+            _pageItems = result.Page.Items.ToList();
+            PopulateActorOptions(result.Page.AvailableActors);
             _hasLoadError = false;
             HideBanner();
             BindGrid(preferredId);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
-        {
-            // Cancelled by newer request or disposal.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated) return;
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _hasLoadError = true;
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _hasLoadError = true;
-                ShowBanner($"Unexpected error while loading audit logs: {ex.Message}", BannerKind.Error, showRetry: true);
-            }
         }
         finally
         {

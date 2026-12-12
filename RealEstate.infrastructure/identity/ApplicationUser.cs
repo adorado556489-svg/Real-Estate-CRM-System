@@ -12,9 +12,9 @@ namespace RealEstate.infrastructure.identity
 
         public string LastName { get; set; } = string.Empty;
 
-        public int CompanyId { get; set; }
+        public int? CompanyId { get; set; }
 
-        public Company Company { get; set; } = null!;
+        public Company? Company { get; set; }
 
         public bool IsActive { get; set; } = true;
 

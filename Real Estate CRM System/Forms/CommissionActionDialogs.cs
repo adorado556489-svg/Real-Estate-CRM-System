@@ -1,8 +1,9 @@
 using System.ComponentModel;
 using System.Globalization;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -686,6 +687,7 @@ public sealed class MarkCommissionPaidDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbMethod, this);
         foreach (var method in CommissionPayoutMethods.All)
         {
             _cmbMethod.Items.Add(new MethodOption(CommissionPayoutMethods.ToDisplayLabel(method), method));

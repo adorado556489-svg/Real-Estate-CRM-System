@@ -1,4 +1,5 @@
-using RealEstate.desktop.Common;
+using System.Diagnostics;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
@@ -9,7 +10,7 @@ namespace RealEstate.desktop.Views;
 
 /// <summary>
 /// Role-aware Master-Detail Leads workspace backed by RealEstate.api:
-/// Active Leads + 3 child tabs (Buyer Inquiries, Property Submissions, Customer Interactions).
+/// Active Leads + 4 child tabs (Buyer Inquiries, Property Submissions, Customer Interactions, Documents).
 /// </summary>
 public sealed class LeadsView : UserControl, IScrollHost
 {
@@ -22,6 +23,8 @@ public sealed class LeadsView : UserControl, IScrollHost
 
     private readonly CrmApiClient _api;
     private readonly LeadsController _controller;
+    private readonly CustomerDocumentsController _documentsController;
+    private readonly TemporaryPreviewFileManager _previewFiles = new();
     private readonly CancellationTokenSource _viewCts = new();
     private CancellationTokenSource? _childLoadCts;
 
@@ -33,47 +36,60 @@ public sealed class LeadsView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] LeadsColumnSpecs =
     [
-        new("LeadCode", 110, 86f),
-        new("LeadType", 88, 76f),
-        new("FullName", 124, 122f),
-        new("Contact", 148, 152f),
-        new("Status", 108, 92f),
-        new("Conversion", 104, 90f),
-        new("Source", 92, 82f),
-        new("AssignedAgent", 110, 96f),
-        new("UpdatedAt", 92, 80f),
+        new("LeadCode", 122, 92f),
+        new("LeadType", 94, 76f),
+        new("FullName", 164, 134f),
+        new("Contact", 176, 156f),
+        new("Status", 118, 94f),
+        new("Conversion", 114, 92f),
+        new("Source", 104, 84f),
+        new("AssignedAgent", 136, 102f),
+        new("UpdatedAt", 132, 92f),
     ];
 
     private static readonly GridColumnSpec[] InquiryColumnSpecs =
     [
-        new("Code", 118, 106f),
-        new("Property", 142, 154f),
-        new("PreferredType", 114, 92f),
-        new("Location", 138, 126f),
-        new("Budget", 156, 140f),
-        new("Message", 140, 155f),
-        new("InquiryDate", 114, 106f),
+        new("Code", 124, 106f),
+        new("Property", 168, 154f),
+        new("PreferredType", 128, 96f),
+        new("Location", 156, 130f),
+        new("Budget", 168, 144f),
+        new("Message", 200, 168f),
+        new("InquiryDate", 148, 114f),
     ];
 
     private static readonly GridColumnSpec[] SubmissionColumnSpecs =
     [
-        new("Code", 118, 106f),
-        new("PropertyName", 148, 148f),
-        new("PropertyType", 102, 88f),
-        new("Address", 158, 158f),
-        new("AskingPrice", 118, 100f),
-        new("Status", 102, 86f),
-        new("SubmittedAt", 118, 104f),
+        new("Code", 124, 106f),
+        new("PropertyName", 172, 148f),
+        new("PropertyType", 116, 92f),
+        new("Address", 180, 158f),
+        new("AskingPrice", 132, 104f),
+        new("Status", 118, 92f),
+        new("SubmittedAt", 148, 114f),
     ];
 
     private static readonly GridColumnSpec[] InteractionColumnSpecs =
     [
-        new("Type", 104, 86f),
-        new("Date", 128, 110f),
-        new("Subject", 148, 142f),
-        new("Notes", 185, 200f),
-        new("Outcome", 140, 128f),
-        new("RecordedBy", 115, 96f),
+        new("Type", 116, 90f),
+        new("Date", 148, 116f),
+        new("Subject", 168, 144f),
+        new("Notes", 220, 210f),
+        new("Outcome", 156, 130f),
+        new("RecordedBy", 136, 102f),
+    ];
+
+    private static readonly GridColumnSpec[] DocumentColumnSpecs =
+    [
+        new("DocumentType", 235, 195f),
+        new("Property", 175, 145f),
+        new("Requirement", 122, 102f),
+        new("Status", 180, 148f),
+        new("Version", 76, 62f),
+        new("FileName", 185, 148f),
+        new("SubmittedAt", 168, 134f),
+        new("ExpiresAt", 116, 96f),
+        new("Feedback", 210, 178f),
     ];
 
     // Master Leads card
@@ -98,7 +114,7 @@ public sealed class LeadsView : UserControl, IScrollHost
     private readonly BufferedPanel _masterFooterPanel;
     private readonly Label _lblMasterFooter;
 
-    // Detail Child Workspace card (3 Tabs)
+    // Detail Child Workspace card (4 Tabs)
     private readonly CardPanel _detailCard;
     private readonly BufferedPanel _tabStripPanel;
     private readonly SecondaryButton[] _tabButtons;
@@ -112,6 +128,10 @@ public sealed class LeadsView : UserControl, IScrollHost
     private readonly SecondaryButton? _btnSubmissionAccept;
     private readonly SecondaryButton? _btnSubmissionReject;
     private readonly SecondaryButton? _btnChildDelete;
+    private readonly PrimaryButton? _btnDocUpload;
+    private readonly PrimaryButton? _btnDocReview;
+    private readonly SecondaryButton _btnDocPreview;
+    private readonly SecondaryButton _btnDocHistory;
 
     private readonly Panel _childBanner;
     private readonly Label _lblChildBanner;
@@ -120,8 +140,13 @@ public sealed class LeadsView : UserControl, IScrollHost
     private readonly DataGridView _inquiriesGrid;
     private readonly DataGridView _submissionsGrid;
     private readonly DataGridView _interactionsGrid;
+    private readonly DataGridView _documentsGrid;
 
-    private int _activeTab; // 0=Buyer Inquiries, 1=Property Submissions, 2=Customer Interactions
+    private CustomerDocumentChecklistResponseDto? _leadDocumentsChecklist;
+    private string? _documentsLoadError;
+    private int? _loadedDocumentsLeadId;
+
+    private int _activeTab; // 0=Buyer Inquiries, 1=Property Submissions, 2=Customer Interactions, 3=Documents
     private bool _isLoadingLeads;
     private bool _isLoadingChildren;
     private bool _isMutatingLead;
@@ -148,6 +173,7 @@ public sealed class LeadsView : UserControl, IScrollHost
     {
         _api = api ?? throw new ArgumentNullException(nameof(api));
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
+        _documentsController = new CustomerDocumentsController(_api);
 
         SuspendLayout();
         try
@@ -205,6 +231,7 @@ public sealed class LeadsView : UserControl, IScrollHost
         _cmbTypeFilter.Items.AddRange(["All Types", LeadTypes.Buyer, LeadTypes.Seller]);
         _cmbTypeFilter.SelectedIndex = 0;
         _cmbTypeFilter.SelectedIndexChanged += (_, _) => ApplyLeadFilter();
+        GridStyler.ConfigureAutoDropDownWidth(_cmbTypeFilter, this);
 
         _cmbStatusFilter = new ComboBox
         {
@@ -216,6 +243,7 @@ public sealed class LeadsView : UserControl, IScrollHost
         _cmbStatusFilter.Items.AddRange(LeadStatuses.All);
         _cmbStatusFilter.SelectedIndex = 0;
         _cmbStatusFilter.SelectedIndexChanged += (_, _) => ApplyLeadFilter();
+        GridStyler.ConfigureAutoDropDownWidth(_cmbStatusFilter, this);
 
         if (IsAdmin)
         {
@@ -226,6 +254,7 @@ public sealed class LeadsView : UserControl, IScrollHost
                 ForeColor = Theme.TextPrimary,
             };
             PopulateAgentFilterOptions();
+            GridStyler.ConfigureAutoDropDownWidth(_cmbAgentFilter, this);
             _cmbAgentFilter.SelectedIndexChanged += (_, _) =>
             {
                 if (!_isUpdatingAgentFilter)
@@ -385,6 +414,7 @@ public sealed class LeadsView : UserControl, IScrollHost
             new SecondaryButton { Text = "Buyer Inquiries" },
             new SecondaryButton { Text = "Property Submissions" },
             new SecondaryButton { Text = "Customer Interactions" },
+            new SecondaryButton { Text = "Documents" },
         ];
         for (int i = 0; i < _tabButtons.Length; i++)
         {
@@ -423,8 +453,16 @@ public sealed class LeadsView : UserControl, IScrollHost
         _btnChildDetails = new SecondaryButton { Text = "View Details", Enabled = false };
         _btnChildDetails.Click += (_, _) => ViewSelectedChildDetails();
 
+        _btnDocPreview = new SecondaryButton { Text = "Preview / Download", Visible = false, Enabled = false };
+        _btnDocPreview.Click += async (_, _) => await PreviewSelectedLeadDocumentAsync();
+
+        _btnDocHistory = new SecondaryButton { Text = "View History", Visible = false, Enabled = false };
+        _btnDocHistory.Click += (_, _) => OpenSelectedDocumentHistory();
+
         _childActionPanel.Controls.Add(_lblChildActionHint);
         _childActionPanel.Controls.Add(_btnChildDetails);
+        _childActionPanel.Controls.Add(_btnDocPreview);
+        _childActionPanel.Controls.Add(_btnDocHistory);
 
         if (IsAgent)
         {
@@ -443,6 +481,9 @@ public sealed class LeadsView : UserControl, IScrollHost
             _btnChildDelete = new SecondaryButton { Text = "Delete", Glyph = Glyphs.Delete, Danger = true, Enabled = false };
             _btnChildDelete.Click += async (_, _) => await DeleteChildRecordAsync();
 
+            _btnDocUpload = new PrimaryButton { Text = "Upload Document", Visible = false, Enabled = false };
+            _btnDocUpload.Click += async (_, _) => await UploadOrReplaceSelectedDocumentAsync();
+
             _childActionPanel.Controls.AddRange(
             [
                 _btnChildAdd,
@@ -450,7 +491,14 @@ public sealed class LeadsView : UserControl, IScrollHost
                 _btnSubmissionAccept,
                 _btnSubmissionReject,
                 _btnChildDelete,
+                _btnDocUpload,
             ]);
+        }
+        else if (IsAdmin)
+        {
+            _btnDocReview = new PrimaryButton { Text = "Open Review", Visible = false, Enabled = false };
+            _btnDocReview.Click += async (_, _) => await OpenAdminDocumentReviewAsync();
+            _childActionPanel.Controls.Add(_btnDocReview);
         }
 
         _childBanner = new Panel
@@ -491,6 +539,8 @@ public sealed class LeadsView : UserControl, IScrollHost
         _submissionsGrid.CellPainting += OnSubmissionsGridCellPainting;
         _interactionsGrid = CreateChildGrid(BuildInteractionColumns);
         _interactionsGrid.CellPainting += OnInteractionsGridCellPainting;
+        _documentsGrid = CreateChildGrid(BuildDocumentColumns);
+        _documentsGrid.CellPainting += OnDocumentsGridCellPainting;
 
         _detailCard.Controls.AddRange(
         [
@@ -500,6 +550,7 @@ public sealed class LeadsView : UserControl, IScrollHost
             _inquiriesGrid,
             _submissionsGrid,
             _interactionsGrid,
+            _documentsGrid,
             _lblChildNotice,
         ]);
 
@@ -549,7 +600,14 @@ public sealed class LeadsView : UserControl, IScrollHost
         {
             if (args.RowIndex >= 0)
             {
-                ViewSelectedChildDetails();
+                if (_activeTab == 3)
+                {
+                    OnDocumentRowDoubleClicked();
+                }
+                else
+                {
+                    ViewSelectedChildDetails();
+                }
             }
         };
         return grid;
@@ -608,6 +666,20 @@ public sealed class LeadsView : UserControl, IScrollHost
         GridStyler.ApplyResponsiveColumns(grid, this, InteractionColumnSpecs);
     }
 
+    private void BuildDocumentColumns(DataGridView grid)
+    {
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "DocumentType", HeaderText = "Document Type" });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Property", HeaderText = "Property / Scope" });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Requirement", HeaderText = "Requirement" });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "Status" });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Version", HeaderText = "Ver." });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "FileName", HeaderText = "Uploaded File" });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "SubmittedAt", HeaderText = "Submitted" });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ExpiresAt", HeaderText = "Expires" });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Feedback", HeaderText = "Admin Feedback" });
+        GridStyler.ApplyResponsiveColumns(grid, this, DocumentColumnSpecs);
+    }
+
     private void OnLeadsGridCellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
     {
         if (e.RowIndex < 0 || e.ColumnIndex < 0)
@@ -653,6 +725,22 @@ public sealed class LeadsView : UserControl, IScrollHost
         }
 
         GridStyler.PaintBadgeCell(_interactionsGrid, this, e, e.Value as string);
+    }
+
+    private void OnDocumentsGridCellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex < 0)
+        {
+            return;
+        }
+
+        string colName = _documentsGrid.Columns[e.ColumnIndex].Name;
+        if (colName != "Requirement" && colName != "Status")
+        {
+            return;
+        }
+
+        GridStyler.PaintBadgeCell(_documentsGrid, this, e, e.Value as string);
     }
 
     public void ScrollByWheel(int wheelDelta)
@@ -858,19 +946,28 @@ public sealed class LeadsView : UserControl, IScrollHost
 
         if (area.Width - filterTotalW - actionButtonsW - gap * 2 >= minSearchW)
         {
-            int right = LayoutMasterActionButtonsRight(area.Right, y, btnH, gap, refreshW, detailsW, viewCustomerW, assignW, convertW, editW, archiveW);
+            int right = LayoutMasterActionButtonsSingleRow(area.Right, y, btnH, gap, refreshW, detailsW, viewCustomerW, assignW, convertW, editW, archiveW);
             int searchW = Math.Max(minSearchW, right - gap - filterTotalW - area.Left);
             LayoutMasterFilterRow(area.Left, y + (btnH - ctrlH) / 2, searchW, typeW, statusW, agentFilterW, gap, ctrlH);
             nextY = y + btnH + sectionGap;
         }
         else
         {
-            int searchW = Math.Max(this.Px(140), area.Width - filterTotalW - gap);
-            LayoutMasterFilterRow(area.Left, y + (btnH - ctrlH) / 2, searchW, typeW, statusW, agentFilterW, gap, ctrlH);
+            if (area.Width - filterTotalW - gap >= minSearchW)
+            {
+                int searchW = Math.Max(minSearchW, area.Width - filterTotalW - gap);
+                LayoutMasterFilterRow(area.Left, y + (btnH - ctrlH) / 2, searchW, typeW, statusW, agentFilterW, gap, ctrlH);
+                y += btnH + rowGap;
+            }
+            else
+            {
+                _txtSearch.Bounds = new Rectangle(area.Left, y + (btnH - ctrlH) / 2, area.Width, ctrlH);
+                y += ctrlH + rowGap;
+                LayoutMasterFilterDropdownsOnly(area.Left, y, typeW, statusW, agentFilterW, gap, ctrlH);
+                y += ctrlH + rowGap;
+            }
 
-            int row2Y = y + btnH + rowGap;
-            LayoutMasterActionButtonsRight(area.Right, row2Y, btnH, gap, refreshW, detailsW, viewCustomerW, assignW, convertW, editW, archiveW);
-            nextY = row2Y + btnH + sectionGap;
+            nextY = LayoutMasterActionButtonsWrapped(area.Left, area.Width, y, btnH, gap, rowGap, refreshW, detailsW, viewCustomerW, assignW, convertW, editW, archiveW) + sectionGap;
         }
 
         if (_masterBanner.Visible)
@@ -907,7 +1004,17 @@ public sealed class LeadsView : UserControl, IScrollHost
         }
     }
 
-    private int LayoutMasterActionButtonsRight(
+    private void LayoutMasterFilterDropdownsOnly(int left, int y, int typeW, int statusW, int agentFilterW, int gap, int ctrlH)
+    {
+        _cmbTypeFilter.Bounds = new Rectangle(left, y, typeW, ctrlH);
+        _cmbStatusFilter.Bounds = new Rectangle(_cmbTypeFilter.Right + gap, y, statusW, ctrlH);
+        if (_cmbAgentFilter is not null)
+        {
+            _cmbAgentFilter.Bounds = new Rectangle(_cmbStatusFilter.Right + gap, y, agentFilterW, ctrlH);
+        }
+    }
+
+    private int LayoutMasterActionButtonsSingleRow(
         int right, int y, int btnH, int gap,
         int refreshW, int detailsW, int viewCustomerW, int assignW, int convertW, int editW, int archiveW)
     {
@@ -945,6 +1052,53 @@ public sealed class LeadsView : UserControl, IScrollHost
         return _btnRefreshLeads.Left;
     }
 
+    private int LayoutMasterActionButtonsWrapped(
+        int left, int width, int y, int btnH, int gap, int rowGap,
+        int refreshW, int detailsW, int viewCustomerW, int assignW, int convertW, int editW, int archiveW)
+    {
+        var ordered = new List<(Control Btn, int W)>(7);
+        ordered.Add((_btnRefreshLeads, refreshW));
+        ordered.Add((_btnLeadDetails, detailsW));
+        ordered.Add((_btnViewCustomer, viewCustomerW));
+        if (_btnAssignLead is not null) ordered.Add((_btnAssignLead, assignW));
+        if (_btnConvertLead is not null) ordered.Add((_btnConvertLead, convertW));
+        if (_btnEditLead is not null) ordered.Add((_btnEditLead, editW));
+        if (_btnArchiveLead is not null) ordered.Add((_btnArchiveLead, archiveW));
+
+        var rows = new List<List<(Control Btn, int W)>> { new() };
+        int currentRowW = 0;
+        foreach (var item in ordered)
+        {
+            int nextW = currentRowW == 0 ? item.W : currentRowW + gap + item.W;
+            if (rows[^1].Count > 0 && nextW > width)
+            {
+                rows.Add(new List<(Control Btn, int W)> { item });
+                currentRowW = item.W;
+            }
+            else
+            {
+                rows[^1].Add(item);
+                currentRowW = nextW;
+            }
+        }
+
+        int curY = y;
+        foreach (var row in rows)
+        {
+            int totalW = row.Sum(r => r.W) + gap * Math.Max(0, row.Count - 1);
+            int curX = Math.Max(left, left + width - totalW);
+            foreach (var (btn, w) in row)
+            {
+                btn.Bounds = new Rectangle(curX, curY, w, btnH);
+                curX += w + gap;
+            }
+
+            curY += btnH + rowGap;
+        }
+
+        return curY - rowGap;
+    }
+
     private void LayoutDetailCard()
     {
         _lblChildBanner.Font = Theme.GetFont(ThemeFont.SmallSemibold, this);
@@ -954,27 +1108,54 @@ public sealed class LeadsView : UserControl, IScrollHost
         GridStyler.Apply(_inquiriesGrid, this);
         GridStyler.Apply(_submissionsGrid, this);
         GridStyler.Apply(_interactionsGrid, this);
+        GridStyler.Apply(_documentsGrid, this);
 
         var area = _detailCard.DisplayRectangle;
         int btnH = this.Px(GridStyler.ToolbarButtonHeight);
         int gap = this.Px(GridStyler.ToolbarGap);
         int sectionGap = this.Px(GridStyler.SectionGap);
+        int refreshW = GridStyler.MeasureButtonWidth(this, _btnChildRefresh, 96);
         int tabBottomPad = this.Px(8);
-        int tabStripH = btnH + tabBottomPad;
-
-        _tabStripPanel.Bounds = new Rectangle(area.Left, area.Top, area.Width, tabStripH);
-
-        ReadOnlySpan<int> minTabWidths = [this.Px(168), this.Px(168), this.Px(176)];
-        int tabX = 0;
+        ReadOnlySpan<int> minTabWidths = [this.Px(142), this.Px(144), this.Px(148), this.Px(120)];
+        int[] tabWidths = new int[_tabButtons.Length];
+        int totalTabsW = 0;
         for (int i = 0; i < _tabButtons.Length; i++)
         {
-            int tabW = Math.Max(minTabWidths[i], GridStyler.MeasureButtonWidth(this, _tabButtons[i], 140));
-            _tabButtons[i].Bounds = new Rectangle(tabX, 0, tabW, btnH);
-            tabX = _tabButtons[i].Right + gap;
+            tabWidths[i] = Math.Max(minTabWidths[i], GridStyler.MeasureButtonWidth(this, _tabButtons[i], 116));
+            totalTabsW += tabWidths[i] + (i > 0 ? gap : 0);
         }
 
-        int refreshW = GridStyler.MeasureButtonWidth(this, _btnChildRefresh, 96);
-        _btnChildRefresh.Bounds = new Rectangle(area.Width - refreshW, 0, refreshW, btnH);
+        if (totalTabsW + gap + refreshW <= area.Width)
+        {
+            int tabStripH = btnH + tabBottomPad;
+            _tabStripPanel.Bounds = new Rectangle(area.Left, area.Top, area.Width, tabStripH);
+            int tabX = 0;
+            for (int i = 0; i < _tabButtons.Length; i++)
+            {
+                _tabButtons[i].Bounds = new Rectangle(tabX, 0, tabWidths[i], btnH);
+                tabX = _tabButtons[i].Right + gap;
+            }
+            _btnChildRefresh.Bounds = new Rectangle(area.Width - refreshW, 0, refreshW, btnH);
+        }
+        else
+        {
+            int rowGap = this.Px(6);
+            int tabX = 0;
+            int tabY = 0;
+            int maxTabsRight = Math.Max(this.Px(160), area.Width - refreshW - gap);
+            for (int i = 0; i < _tabButtons.Length; i++)
+            {
+                if (tabX > 0 && tabX + tabWidths[i] > maxTabsRight)
+                {
+                    tabX = 0;
+                    tabY += btnH + rowGap;
+                }
+                _tabButtons[i].Bounds = new Rectangle(tabX, tabY, tabWidths[i], btnH);
+                tabX = _tabButtons[i].Right + gap;
+            }
+            _btnChildRefresh.Bounds = new Rectangle(area.Width - refreshW, 0, refreshW, btnH);
+            _tabStripPanel.Bounds = new Rectangle(area.Left, area.Top, area.Width, tabY + btnH + tabBottomPad);
+        }
 
         int actionY = _tabStripPanel.Bottom + sectionGap;
         LayoutChildActionPanel(area.Left, actionY, area.Width);
@@ -989,10 +1170,12 @@ public sealed class LeadsView : UserControl, IScrollHost
         _inquiriesGrid.Bounds = contentRect;
         _submissionsGrid.Bounds = contentRect;
         _interactionsGrid.Bounds = contentRect;
+        _documentsGrid.Bounds = contentRect;
 
         GridStyler.ApplyResponsiveColumns(_inquiriesGrid, this, InquiryColumnSpecs);
         GridStyler.ApplyResponsiveColumns(_submissionsGrid, this, SubmissionColumnSpecs);
         GridStyler.ApplyResponsiveColumns(_interactionsGrid, this, InteractionColumnSpecs);
+        GridStyler.ApplyResponsiveColumns(_documentsGrid, this, DocumentColumnSpecs);
 
         _lblChildNotice.Bounds = new Rectangle(contentRect.Left + this.Px(12), contentRect.Top + this.Px(12), Math.Max(this.Px(100), contentRect.Width - this.Px(24)), Math.Max(this.Px(40), contentRect.Height - this.Px(24)));
         if (_lblChildNotice.Visible)
@@ -1003,6 +1186,35 @@ public sealed class LeadsView : UserControl, IScrollHost
 
     private int LayoutChildActionPanel(int left, int top, int width)
     {
+        if (_activeTab == 3)
+        {
+            var docButtons = new List<Control> { _btnDocPreview, _btnDocHistory };
+            Control? primaryDocBtn = null;
+            if (_btnDocUpload is not null)
+            {
+                docButtons.Insert(0, _btnDocUpload);
+                primaryDocBtn = _btnDocUpload;
+            }
+            else if (_btnDocReview is not null)
+            {
+                docButtons.Insert(0, _btnDocReview);
+                primaryDocBtn = _btnDocReview;
+            }
+
+            return GridStyler.LayoutActionStrip(
+                this,
+                _childActionPanel,
+                _lblChildActionHint,
+                docButtons,
+                left,
+                top,
+                width,
+                minInlineHintLogicalWidth: 200,
+                detailsLogicalMinWidth: 110,
+                defaultButtonLogicalMinWidth: 96,
+                primaryAddButton: primaryDocBtn);
+        }
+
         var buttons = new List<Control> { _btnChildDetails };
         if (_btnChildDelete is not null) buttons.Insert(0, _btnChildDelete);
         if (_btnSubmissionReject is not null && _btnSubmissionReject.Visible) buttons.Insert(0, _btnSubmissionReject);
@@ -1292,6 +1504,9 @@ public sealed class LeadsView : UserControl, IScrollHost
         {
             _childLoadCts?.Cancel();
             _controller.ClearChildState();
+            _leadDocumentsChecklist = null;
+            _documentsLoadError = null;
+            _loadedDocumentsLeadId = null;
             _detailCard.Title = "Lead Workspace";
             _detailCard.Subtitle = "Select an active lead above to inspect its records.";
             HideBanner(_childBanner, _btnChildRetry);
@@ -1588,7 +1803,9 @@ public sealed class LeadsView : UserControl, IScrollHost
         int? selectChildIdAfterLoad = null,
         bool clearChildSelection = false)
     {
-        if (!forceReload && _controller.LoadedChildLeadId == lead.LeadId)
+        if (!forceReload &&
+            _controller.LoadedChildLeadId == lead.LeadId &&
+            _loadedDocumentsLeadId == lead.LeadId)
         {
             return;
         }
@@ -1604,10 +1821,28 @@ public sealed class LeadsView : UserControl, IScrollHost
 
         try
         {
-            var result = await _controller.LoadChildrenForLeadAsync(lead, cts.Token);
-            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired)
+            var childrenTask = _controller.LoadChildrenForLeadAsync(lead, cts.Token);
+            var docsTask = _documentsController.LoadLeadChecklistAsync(lead.LeadId, propertyId: null, cts.Token);
+            await Task.WhenAll(childrenTask, docsTask);
+
+            var result = childrenTask.Result;
+            var docsResult = docsTask.Result;
+            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired || docsResult.SessionExpired)
             {
                 return;
+            }
+
+            if (docsResult.Succeeded)
+            {
+                _leadDocumentsChecklist = docsResult.Checklist;
+                _documentsLoadError = null;
+                _loadedDocumentsLeadId = lead.LeadId;
+            }
+            else if (!docsResult.WasCanceled)
+            {
+                _leadDocumentsChecklist = null;
+                _documentsLoadError = docsResult.ErrorMessage ?? "Unable to load customer document checklist.";
+                _loadedDocumentsLeadId = null;
             }
 
             if (result.Succeeded)
@@ -1735,9 +1970,68 @@ public sealed class LeadsView : UserControl, IScrollHost
             RestoreGridSelection(_interactionsGrid, intRowToSelect);
             _interactionsGrid.ResumeLayout();
 
+            // 4. Customer & Seller-Property Verification Documents
+            var prevDocKey = clearSelection
+                ? default((string DocType, int? PropertyId)?)
+                : (_documentsGrid.SelectedRows.Count > 0 && _documentsGrid.SelectedRows[0].Tag is CustomerDocumentChecklistItemDto prevItem
+                    ? (prevItem.DocumentType, prevItem.PropertyId)
+                    : default((string DocType, int? PropertyId)?));
+
+            _documentsGrid.SuspendLayout();
+            _documentsGrid.Rows.Clear();
+            int docRowToSelect = -1;
+
+            if (_leadDocumentsChecklist is not null)
+            {
+                foreach (var item in _leadDocumentsChecklist.Items)
+                {
+                    var doc = item.Document;
+                    string propertyScope = CustomerDocumentDisplayFormatter.FormatPropertyScope(
+                        item.IsPropertyScoped,
+                        item.PropertyId,
+                        item.PropertyCode,
+                        item.PropertyName);
+                    string effectiveStatus = CustomerDocumentStatuses.ResolveEffectiveDisplayLabel(doc);
+                    string versionText = doc is not null ? $"v{doc.CurrentVersionNumber}" : "—";
+                    string fileName = doc is not null ? doc.OriginalFileName : "—";
+                    string submittedText = doc is not null ? FormatLocalDateTime(doc.UploadedAtUtc) : "—";
+                    string expiresText = doc is not null
+                        ? CustomerDocumentDisplayFormatter.FormatExpirationDate(doc.ExpirationDate, doc.IsExpired)
+                        : "—";
+                    string feedbackText = CustomerDocumentDisplayFormatter.FormatFeedback(doc);
+
+                    int row = _documentsGrid.Rows.Add(
+                        item.DocumentTypeLabel,
+                        propertyScope,
+                        item.RequirementLevel,
+                        effectiveStatus,
+                        versionText,
+                        fileName,
+                        submittedText,
+                        expiresText,
+                        feedbackText);
+                    _documentsGrid.Rows[row].Tag = item;
+
+                    if (selectChildId.HasValue && doc?.CustomerDocumentId == selectChildId.Value)
+                    {
+                        docRowToSelect = row;
+                    }
+                    else if (prevDocKey.HasValue &&
+                             string.Equals(prevDocKey.Value.DocType, item.DocumentType, StringComparison.OrdinalIgnoreCase) &&
+                             prevDocKey.Value.PropertyId == item.PropertyId)
+                    {
+                        docRowToSelect = row;
+                    }
+                }
+            }
+
+            RestoreGridSelection(_documentsGrid, docRowToSelect);
+            _documentsGrid.ResumeLayout();
+
             GridStyler.ApplyResponsiveColumns(_inquiriesGrid, this, InquiryColumnSpecs);
             GridStyler.ApplyResponsiveColumns(_submissionsGrid, this, SubmissionColumnSpecs);
             GridStyler.ApplyResponsiveColumns(_interactionsGrid, this, InteractionColumnSpecs);
+            GridStyler.ApplyResponsiveColumns(_documentsGrid, this, DocumentColumnSpecs);
         }
         finally
         {
@@ -1761,6 +2055,9 @@ public sealed class LeadsView : UserControl, IScrollHost
         _tabButtons[0].Text = inqLabel;
         _tabButtons[1].Text = subLabel;
         _tabButtons[2].Text = interLabel;
+        _tabButtons[3].Text = GetSelectedLead() is null
+            ? "Documents"
+            : CustomerDocumentsController.BuildDocumentsTabLabel(_leadDocumentsChecklist, _documentsLoadError is not null);
     }
 
     private void UpdateChildViewState()
@@ -1782,8 +2079,9 @@ public sealed class LeadsView : UserControl, IScrollHost
 
         var lead = GetSelectedLead();
         bool tabMatchesLead = LeadsController.IsTabApplicableToLead(lead, _activeTab);
+        bool hasTabError = _activeTab == 3 ? _documentsLoadError is not null : _controller.HasChildLoadError;
 
-        if (lead is null || !tabMatchesLead || _isLoadingChildren || _controller.HasChildLoadError)
+        if (lead is null || !tabMatchesLead || _isLoadingChildren || hasTabError)
         {
             HideAllChildGrids();
         }
@@ -1792,13 +2090,42 @@ public sealed class LeadsView : UserControl, IScrollHost
             _inquiriesGrid.Visible = _activeTab == 0;
             _submissionsGrid.Visible = _activeTab == 1;
             _interactionsGrid.Visible = _activeTab == 2;
+            _documentsGrid.Visible = _activeTab == 3;
         }
 
-        string? notice = _controller.BuildChildNoticeMessage(
-            lead,
-            _activeTab,
-            _isLoadingChildren,
-            ActiveChildGrid.Rows.Count);
+        string? notice;
+        if (_activeTab == 3)
+        {
+            if (lead is null)
+            {
+                notice = "Select an active lead in the directory above to inspect or upload verification documents.";
+            }
+            else if (_isLoadingChildren)
+            {
+                notice = "Loading customer verification documents...";
+            }
+            else if (_documentsLoadError is not null)
+            {
+                notice = _documentsLoadError;
+            }
+            else if (_documentsGrid.Rows.Count == 0)
+            {
+                notice = "No document checklist items found for this lead.";
+            }
+            else
+            {
+                notice = null;
+            }
+        }
+        else
+        {
+            notice = _controller.BuildChildNoticeMessage(
+                lead,
+                _activeTab,
+                _isLoadingChildren,
+                ActiveChildGrid.Rows.Count);
+        }
+
         if (string.IsNullOrWhiteSpace(notice))
         {
             _lblChildNotice.Visible = false;
@@ -1818,13 +2145,15 @@ public sealed class LeadsView : UserControl, IScrollHost
         _inquiriesGrid.Visible = false;
         _submissionsGrid.Visible = false;
         _interactionsGrid.Visible = false;
+        _documentsGrid.Visible = false;
     }
 
     private DataGridView ActiveChildGrid => _activeTab switch
     {
         0 => _inquiriesGrid,
         1 => _submissionsGrid,
-        _ => _interactionsGrid,
+        2 => _interactionsGrid,
+        _ => _documentsGrid,
     };
 
     private object? GetSelectedChildItem()
@@ -1838,6 +2167,58 @@ public sealed class LeadsView : UserControl, IScrollHost
         var lead = GetSelectedLead();
         var item = GetSelectedChildItem();
         bool busy = _isLoadingChildren || _isMutatingChild;
+
+        if (_activeTab == 3)
+        {
+            _btnChildDetails.Visible = false;
+            if (_btnChildAdd is not null) _btnChildAdd.Visible = false;
+            if (_btnChildEdit is not null) _btnChildEdit.Visible = false;
+            if (_btnSubmissionAccept is not null) _btnSubmissionAccept.Visible = false;
+            if (_btnSubmissionReject is not null) _btnSubmissionReject.Visible = false;
+            if (_btnChildDelete is not null) _btnChildDelete.Visible = false;
+
+            var docItem = item as CustomerDocumentChecklistItemDto;
+            var docState = _documentsController.EvaluateChecklistActionState(
+                docItem,
+                LeadStatuses.IsClosedOrLost(lead?.Status),
+                busy);
+
+            _btnChildRefresh.Enabled = lead is not null && !busy;
+            _btnChildRetry.Enabled = lead is not null && !busy;
+            _btnDocPreview.Visible = true;
+            _btnDocPreview.Enabled = docState.CanPreview;
+            _btnDocHistory.Visible = true;
+            _btnDocHistory.Enabled = docState.CanViewHistory;
+
+            if (_btnDocUpload is not null)
+            {
+                _btnDocUpload.Visible = true;
+                _btnDocUpload.Text = docState.UploadButtonText;
+                _btnDocUpload.Enabled = docState.CanUpload || docState.CanReplace;
+            }
+
+            if (_btnDocReview is not null)
+            {
+                _btnDocReview.Visible = true;
+                _btnDocReview.Enabled = docState.CanReview;
+            }
+
+            _lblChildActionHint.Text = _leadDocumentsChecklist is { VerificationSummary.Length: > 0 } && docItem is null
+                ? _leadDocumentsChecklist.VerificationSummary
+                : docState.ActionHint;
+            return;
+        }
+
+        _btnDocPreview.Visible = false;
+        _btnDocHistory.Visible = false;
+        if (_btnDocUpload is not null) _btnDocUpload.Visible = false;
+        if (_btnDocReview is not null) _btnDocReview.Visible = false;
+
+        _btnChildDetails.Visible = true;
+        if (_btnChildAdd is not null) _btnChildAdd.Visible = true;
+        if (_btnChildEdit is not null) _btnChildEdit.Visible = true;
+        if (_btnChildDelete is not null) _btnChildDelete.Visible = true;
+
         var state = _controller.EvaluateChildActionState(lead, _activeTab, item, busy);
 
         _btnChildRefresh.Enabled = state.CanRefresh;
@@ -1872,6 +2253,217 @@ public sealed class LeadsView : UserControl, IScrollHost
         }
 
         _lblChildActionHint.Text = state.ActionHint;
+    }
+
+    private void OnDocumentRowDoubleClicked()
+    {
+        var item = GetSelectedChildItem() as CustomerDocumentChecklistItemDto;
+        if (item is null)
+        {
+            return;
+        }
+
+        if (IsAdmin && item.HasSubmission && item.Document is not null)
+        {
+            _ = OpenAdminDocumentReviewAsync();
+            return;
+        }
+
+        if (IsAgent && (!item.HasSubmission || CustomerDocumentStatuses.CanAgentReplace(item.Document)))
+        {
+            _ = UploadOrReplaceSelectedDocumentAsync();
+            return;
+        }
+
+        if (item.HasSubmission && item.Document is not null)
+        {
+            OpenSelectedDocumentHistory();
+        }
+    }
+
+    private async Task UploadOrReplaceSelectedDocumentAsync()
+    {
+        var lead = GetSelectedLead();
+        var item = GetSelectedChildItem() as CustomerDocumentChecklistItemDto;
+        if (!IsAgent ||
+            lead is null ||
+            item is null ||
+            LeadStatuses.IsClosedOrLost(lead.Status) ||
+            _isLoadingChildren ||
+            _isMutatingChild ||
+            IsDisposed)
+        {
+            return;
+        }
+
+        bool canUploadOrReplace = !item.HasSubmission || CustomerDocumentStatuses.CanAgentReplace(item.Document);
+        if (!canUploadOrReplace)
+        {
+            return;
+        }
+
+        string leadLabel = $"{lead.LeadCode} — {lead.FullName}";
+        using var dialog = new UploadCustomerDocumentDialog(_documentsController, lead.LeadId, leadLabel, item);
+        if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !IsDisposed)
+        {
+            int? docId = dialog.SavedDetail?.Document.CustomerDocumentId;
+            await LoadChildrenForLeadAsync(lead, forceReload: true, selectChildIdAfterLoad: docId);
+            if (!IsDisposed && _documentsLoadError is null)
+            {
+                string verb = item.HasSubmission ? "Replaced and resubmitted" : "Uploaded and submitted";
+                ShowBanner(
+                    _childBanner,
+                    _lblChildBanner,
+                    _btnChildRetry,
+                    $"{verb} '{item.DocumentTypeLabel}' for Admin verification.",
+                    BannerKind.Success,
+                    showRetry: false);
+            }
+        }
+    }
+
+    private async Task OpenAdminDocumentReviewAsync()
+    {
+        var lead = GetSelectedLead();
+        var item = GetSelectedChildItem() as CustomerDocumentChecklistItemDto;
+        if (!IsAdmin ||
+            lead is null ||
+            item?.Document is null ||
+            _isLoadingChildren ||
+            _isMutatingChild ||
+            IsDisposed)
+        {
+            return;
+        }
+
+        using var dialog = new DocumentReviewDialog(_documentsController, item.Document.CustomerDocumentId);
+        dialog.ShowDialog(FindForm());
+        if (!IsDisposed && dialog.HasDecisionChanges)
+        {
+            await LoadChildrenForLeadAsync(lead, forceReload: true, selectChildIdAfterLoad: item.Document.CustomerDocumentId);
+            if (!IsDisposed && _documentsLoadError is null)
+            {
+                ShowBanner(
+                    _childBanner,
+                    _lblChildBanner,
+                    _btnChildRetry,
+                    $"Updated verification decision for '{item.DocumentTypeLabel}'.",
+                    BannerKind.Success,
+                    showRetry: false);
+            }
+        }
+    }
+
+    private void OpenSelectedDocumentHistory()
+    {
+        var item = GetSelectedChildItem() as CustomerDocumentChecklistItemDto;
+        if (item?.Document is null || _isLoadingChildren || _isMutatingChild || IsDisposed)
+        {
+            return;
+        }
+
+        using var dialog = new DocumentHistoryDialog(
+            _documentsController,
+            item.Document.CustomerDocumentId,
+            $"{item.Document.DocumentCode} ({item.DocumentTypeLabel})");
+        dialog.ShowDialog(FindForm());
+    }
+
+    private async Task PreviewSelectedLeadDocumentAsync()
+    {
+        var item = GetSelectedChildItem() as CustomerDocumentChecklistItemDto;
+        if (item?.Document is null || _isLoadingChildren || _isMutatingChild || IsDisposed)
+        {
+            return;
+        }
+
+        var doc = item.Document;
+        _isMutatingChild = true;
+        UpdateChildActionButtons();
+        ShowBanner(_childBanner, _lblChildBanner, _btnChildRetry, "Decrypting document preview...", BannerKind.Info, showRetry: false);
+
+        try
+        {
+            var result = await _documentsController.DownloadDocumentContentAsync(
+                doc.CustomerDocumentId,
+                download: false,
+                doc.CurrentVersionNumber,
+                _viewCts.Token);
+
+            if (IsDisposed || result.WasCanceled || result.SessionExpired)
+            {
+                return;
+            }
+
+            if (!result.Succeeded || result.File is null)
+            {
+                ShowBanner(_childBanner, _lblChildBanner, _btnChildRetry, result.ErrorMessage ?? "Unable to load document preview.", BannerKind.Error, showRetry: false);
+                return;
+            }
+
+            HideBanner(_childBanner, _btnChildRetry);
+
+            if (result.File.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+            {
+                using var ms = new MemoryStream(result.File.Content, writable: false);
+                using var decoded = Image.FromStream(ms);
+                using var previewForm = new Form
+                {
+                    Text = $"{doc.DocumentCode} — {doc.DocumentTypeLabel} (v{doc.CurrentVersionNumber})",
+                    StartPosition = FormStartPosition.CenterParent,
+                    Size = new Size(this.Px(740), this.Px(560)),
+                    BackColor = Theme.Ivory,
+                    ShowInTaskbar = false,
+                    KeyPreview = true,
+                };
+                var pic = new PictureBox
+                {
+                    Dock = DockStyle.Fill,
+                    Image = new Bitmap(decoded),
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    BackColor = Theme.White,
+                };
+                previewForm.KeyDown += (_, ke) =>
+                {
+                    if (ke.KeyCode == Keys.Escape)
+                    {
+                        previewForm.Close();
+                    }
+                };
+                previewForm.FormClosed += (_, _) =>
+                {
+                    var old = pic.Image;
+                    pic.Image = null;
+                    old?.Dispose();
+                };
+                previewForm.Controls.Add(pic);
+                previewForm.ShowDialog(FindForm());
+                return;
+            }
+
+            string tempPath = await _previewFiles.WritePreviewFileAsync(
+                result.File.Content,
+                result.File.FileName,
+                result.File.ContentType,
+                _viewCts.Token);
+
+            Process.Start(new ProcessStartInfo(tempPath) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            if (!IsDisposed)
+            {
+                ShowBanner(_childBanner, _lblChildBanner, _btnChildRetry, $"Unable to open preview: {ex.Message}", BannerKind.Error, showRetry: false);
+            }
+        }
+        finally
+        {
+            _isMutatingChild = false;
+            if (!IsDisposed)
+            {
+                UpdateChildActionButtons();
+            }
+        }
     }
 
     private void ViewSelectedChildDetails()
@@ -2235,6 +2827,7 @@ public sealed class LeadsView : UserControl, IScrollHost
             _childLoadCts?.Dispose();
             _viewCts.Cancel();
             _viewCts.Dispose();
+            _previewFiles.Dispose();
         }
 
         base.Dispose(disposing);

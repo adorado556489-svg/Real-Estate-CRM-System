@@ -12,8 +12,10 @@ internal static class Glyphs
     public const string FollowUps = "\uE762";
     public const string Appointments = "\uE787";
     public const string Agents = "\uE77B";
+    public const string DocumentReview = "\uE8A5";
     public const string Sales = "\uE8EC";
     public const string Commissions = "\uE8C7";
+    public const string Loyalty = "\uE734";
     public const string Reports = "\uE8A5";
     public const string Settings = "\uE713";
 

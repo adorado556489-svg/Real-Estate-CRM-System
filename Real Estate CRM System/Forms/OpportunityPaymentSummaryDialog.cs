@@ -1,7 +1,8 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -15,14 +16,14 @@ public sealed class OpportunityPaymentSummaryDialog : Form
 {
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("PaymentCode", 106, 88f),
-        new("PaymentDate", 100, 86f),
-        new("Amount", 114, 104f),
-        new("PaymentType", 110, 94f),
-        new("PaymentMethod", 112, 96f),
-        new("Status", 92, 82f),
-        new("RecordedBy", 122, 112f),
-        new("ReferenceNumber", 108, 108f),
+        new("PaymentCode", 122, 94f),
+        new("PaymentDate", 116, 90f),
+        new("Amount", 132, 110f),
+        new("PaymentType", 122, 98f),
+        new("PaymentMethod", 126, 100f),
+        new("Status", 110, 86f),
+        new("RecordedBy", 136, 116f),
+        new("ReferenceNumber", 132, 112f),
     ];
 
     private readonly PaymentsController _controller;
@@ -559,44 +560,36 @@ public sealed class OpportunityPaymentSummaryDialog : Form
             y = _statusBanner.Bottom + this.Px(10);
         }
 
-        int footerH = this.Px(38);
-        int footerY = ClientSize.Height - pad - footerH;
-        int closeW = GridStyler.MeasureButtonWidth(this, _btnClose, 108);
-        int refreshW = GridStyler.MeasureButtonWidth(this, _btnRefresh, 104);
-        _btnClose.Bounds = new Rectangle(pad + width - closeW, footerY, closeW, footerH);
-        _btnRefresh.Bounds = new Rectangle(_btnClose.Left - this.Px(10) - refreshW, footerY, refreshW, footerH);
+        int footerH = GridStyler.LayoutDialogFooter(
+            this,
+            [],
+            [_btnRefresh, _btnClose],
+            pad,
+            ClientSize.Height - pad,
+            width,
+            buttonLogicalHeight: 38,
+            buttonGapLogical: 10,
+            minLogicalWidth: 96);
+        int footerTop = ClientSize.Height - pad - footerH;
 
-        int scrollHostH = Math.Max(this.Px(140), footerY - this.Px(12) - y);
+        int scrollHostH = Math.Max(this.Px(140), footerTop - this.Px(12) - y);
         _scrollHost.Bounds = new Rectangle(pad, y, width, scrollHostH);
 
-        int inset = this.Px(Theme.Metrics.CardInset);
-        int rowHeader = this.Px(Theme.Metrics.CardHeader);
-        int rowStep = this.Px(24);
-        int summaryH = rowHeader + Math.Max(0, _summaryRows.Count * rowStep - this.Px(4)) + this.Px(Theme.Metrics.CardBottomInset);
+        int summaryH = GridStyler.LayoutKeyValueRows(this, _summaryRows, width, keyColLogicalWidth: 176, rowGapLogical: 6);
         int cardGap = this.Px(12);
         int minHistoryH = this.Px(240);
         bool needsScroll = (summaryH + cardGap + minHistoryH) > scrollHostH;
         int innerW = needsScroll
             ? Math.Max(this.Px(360), width - SystemInformation.VerticalScrollBarWidth)
             : width;
+        if (needsScroll)
+        {
+            summaryH = GridStyler.LayoutKeyValueRows(this, _summaryRows, innerW, keyColLogicalWidth: 176, rowGapLogical: 6);
+        }
+
         int historyH = needsScroll
             ? minHistoryH
             : Math.Max(minHistoryH, scrollHostH - summaryH - cardGap);
-
-        int rowY = rowHeader;
-        int keyW = this.Px(176);
-        int valW = Math.Max(this.Px(160), innerW - inset * 2 - keyW - this.Px(12));
-        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-        var valFont = Theme.GetFont(ThemeFont.BodySemibold, this);
-
-        foreach (var (keyLabel, valueLabel) in _summaryRows)
-        {
-            keyLabel.Font = keyFont;
-            valueLabel.Font = valFont;
-            keyLabel.Bounds = new Rectangle(inset, rowY, keyW, this.Px(20));
-            valueLabel.Bounds = new Rectangle(inset + keyW + this.Px(12), rowY, valW, this.Px(20));
-            rowY += rowStep;
-        }
 
         int scrollY = needsScroll ? _scrollHost.AutoScrollPosition.Y : 0;
         _summaryCard.Bounds = new Rectangle(0, scrollY, innerW, summaryH);

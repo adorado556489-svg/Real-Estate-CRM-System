@@ -1,8 +1,8 @@
 using System.ComponentModel;
 using System.Globalization;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -152,6 +152,7 @@ public sealed class OfferEditorDialog : Form
         };
         _cmbFinancing.Items.AddRange(FinancingSuggestions);
         _cmbFinancing.Text = existing?.FinancingType ?? string.Empty;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbFinancing, this);
 
         _chkExpirationDate = new CheckBox
         {

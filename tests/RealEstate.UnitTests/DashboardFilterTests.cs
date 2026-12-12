@@ -6,7 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using RealEstate.api.Auth;
 using RealEstate.api.Endpoints;
 using RealEstate.api.Services;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;

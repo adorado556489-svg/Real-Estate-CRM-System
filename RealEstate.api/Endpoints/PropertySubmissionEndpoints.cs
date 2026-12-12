@@ -1,8 +1,6 @@
-using System.Data;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -13,66 +11,10 @@ namespace RealEstate.api.Endpoints;
 
 public static class PropertySubmissionEndpoints
 {
-    private const int MaxSerializableRetries = 3;
-    private const int SqlDeadlockErrorNumber = 1205;
-
-    // Client-editable fields for creating a seller property submission.
-    // Server-controlled fields (PropertySubmissionId, LeadId, CreatedAt) are excluded.
-    public sealed class CreatePropertySubmissionRequest
-    {
-        public string? PropertyName { get; set; }
-
-        public string? PropertyType { get; set; }
-
-        public string? Address { get; set; }
-
-        public decimal? AskingPrice { get; set; }
-
-        public string? Description { get; set; }
-
-        public string? Status { get; set; } = PropertySubmissionStatuses.Pending;
-
-        public DateTime? SubmittedAt { get; set; }
-    }
-
-    // Client-editable fields for updating an existing property submission.
-    // Server-controlled fields (PropertySubmissionId, LeadId, CreatedAt) are excluded.
-    public sealed class UpdatePropertySubmissionRequest
-    {
-        public string? PropertyName { get; set; }
-
-        public string? PropertyType { get; set; }
-
-        public string? Address { get; set; }
-
-        public decimal? AskingPrice { get; set; }
-
-        public string? Description { get; set; }
-
-        public string? Status { get; set; }
-
-        public DateTime? SubmittedAt { get; set; }
-    }
-
-    public sealed class UpdateSubmissionStatusRequest
-    {
-        public string? Status { get; set; }
-    }
-
-    public sealed class PropertySubmissionResponse
-    {
-        public required int PropertySubmissionId { get; init; }
-        public required string SubmissionCode { get; init; }
-        public required int LeadId { get; init; }
-        public required string PropertyName { get; init; }
-        public required string PropertyType { get; init; }
-        public required string Address { get; init; }
-        public required decimal AskingPrice { get; init; }
-        public string? Description { get; init; }
-        public required string Status { get; init; }
-        public required DateTime SubmittedAt { get; init; }
-        public required DateTime CreatedAt { get; init; }
-    }
+    private static readonly SerializableTransactionOptions SerializableTransactionConfig =
+        SerializableTransactionOptions.ForEntity("property submission");
+    private const string AgentOnlyForbiddenMessage = "Forbidden: only Agents can create, update, or delete property submissions.";
+    private const string AgentEligibilityPurpose = "property submission operations";
 
     private sealed class ValidatedSubmissionInput
     {
@@ -105,7 +47,7 @@ public static class PropertySubmissionEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -140,10 +82,11 @@ public static class PropertySubmissionEndpoints
                 return Results.BadRequest(new { message = "Validation failed.", errors });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 currentUser.UserId!,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -161,7 +104,7 @@ public static class PropertySubmissionEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateSellerLeadAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -223,7 +166,7 @@ public static class PropertySubmissionEndpoints
                     $"/companies/{companyId}/databases/{companyDatabaseId}/leads/{leadId}/submissions/{submission.PropertySubmissionId}",
                     ToResponse(submission)
                 );
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 2. List submissions belonging to a seller lead (Admin: read-only all; Agent: own assigned lead only)
@@ -235,7 +178,7 @@ public static class PropertySubmissionEndpoints
             ITenantDbContextFactory tenantDbContextFactory,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyCompanyMemberAccess(currentUser, companyId);
             if (accessError is not null)
             {
                 return accessError;
@@ -285,7 +228,7 @@ public static class PropertySubmissionEndpoints
             ITenantDbContextFactory tenantDbContextFactory,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyCompanyMemberAccess(currentUser, companyId);
             if (accessError is not null)
             {
                 return accessError;
@@ -345,7 +288,7 @@ public static class PropertySubmissionEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -380,10 +323,11 @@ public static class PropertySubmissionEndpoints
                 return Results.BadRequest(new { message = "Validation failed.", errors });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 currentUser.UserId!,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -401,7 +345,7 @@ public static class PropertySubmissionEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateSellerLeadAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -486,7 +430,7 @@ public static class PropertySubmissionEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.Ok(ToResponse(submission));
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 5. Transition review status from Pending (Agent only; parent Seller lead must belong to authenticated Agent)
@@ -502,7 +446,7 @@ public static class PropertySubmissionEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -534,10 +478,11 @@ public static class PropertySubmissionEndpoints
                 });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 currentUser.UserId!,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -555,7 +500,7 @@ public static class PropertySubmissionEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateSellerLeadAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -611,7 +556,7 @@ public static class PropertySubmissionEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.Ok(ToResponse(submission));
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 6. Delete a Pending property submission (Agent only; parent Seller lead must belong to authenticated Agent)
@@ -626,7 +571,7 @@ public static class PropertySubmissionEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -640,10 +585,11 @@ public static class PropertySubmissionEndpoints
                 });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 currentUser.UserId!,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -661,7 +607,7 @@ public static class PropertySubmissionEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateSellerLeadAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -720,55 +666,11 @@ public static class PropertySubmissionEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.NoContent();
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         return app;
     }
-
-    private static IResult? VerifyCompanyMemberAccess(
-        IAuthenticatedUserAccessor currentUser,
-        int routeCompanyId)
-    {
-        if (currentUser is null ||
-            !currentUser.IsAuthenticated ||
-            string.IsNullOrWhiteSpace(currentUser.UserId) ||
-            !currentUser.CompanyId.HasValue ||
-            (!currentUser.IsAdmin && !currentUser.IsAgent))
-        {
-            return Results.Unauthorized();
-        }
-
-        if (currentUser.CompanyId.Value != routeCompanyId)
-        {
-            return Forbidden("Forbidden: you do not have permission to access resources belonging to another company.");
-        }
-
-        return null;
-    }
-
-    private static IResult? VerifyAgentAccess(
-        IAuthenticatedUserAccessor currentUser,
-        int routeCompanyId)
-    {
-        var memberError = VerifyCompanyMemberAccess(currentUser, routeCompanyId);
-        if (memberError is not null)
-        {
-            return memberError;
-        }
-
-        if (!currentUser.IsAgent)
-        {
-            return Forbidden("Forbidden: only Agents can create, update, or delete property submissions.");
-        }
-
-        return null;
-    }
-
-    private static IResult Forbidden(string message) =>
-        Results.Json(
-            new { message },
-            statusCode: StatusCodes.Status403Forbidden);
 
     private static async Task<IResult?> ValidateSellerLeadAsync(
         TenantCRMdbContext db,
@@ -800,7 +702,7 @@ public static class PropertySubmissionEndpoints
         if (currentUser.IsAgent &&
             !string.Equals(lead.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
         {
-            return Forbidden("Forbidden: you can only access property submissions for leads assigned to you.");
+            return CompanyAgentAccessHelper.Forbidden("Forbidden: you can only access property submissions for leads assigned to you.");
         }
 
         if (!string.Equals(lead.LeadType, LeadTypes.Seller, StringComparison.OrdinalIgnoreCase))
@@ -824,143 +726,6 @@ public static class PropertySubmissionEndpoints
         return null;
     }
 
-    // Verifies that the target MasterCRM user exists, belongs to the specified company,
-    // is active, is not currently locked out, and holds the Agent role.
-    private static async Task<IResult?> ValidateAgentEligibilityAsync(
-        MasterCRMdbContext masterDb,
-        int companyId,
-        string agentUserId,
-        CancellationToken cancellationToken)
-    {
-        var normalizedAgentRole = AppRoles.Agent.ToUpperInvariant();
-
-        var user = await masterDb.Users
-            .AsNoTracking()
-            .Where(u => u.Id == agentUserId)
-            .Select(u => new
-            {
-                u.Id,
-                u.CompanyId,
-                u.IsActive,
-                u.LockoutEnabled,
-                u.LockoutEnd,
-                HasAgentRole = masterDb.UserRoles.Any(ur =>
-                    ur.UserId == u.Id &&
-                    masterDb.Roles.Any(r =>
-                        r.Id == ur.RoleId &&
-                        (r.NormalizedName == normalizedAgentRole || r.Name == AppRoles.Agent)))
-            })
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (user is null)
-        {
-            return Results.NotFound(new
-            {
-                message = $"Agent user with ID '{agentUserId}' does not exist."
-            });
-        }
-
-        if (user.CompanyId != companyId)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' does not belong to Company {companyId} and is not eligible for property submission operations."
-            });
-        }
-
-        if (!user.IsActive)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' is inactive and is not eligible for property submission operations."
-            });
-        }
-
-        if (user.LockoutEnabled && user.LockoutEnd.HasValue && user.LockoutEnd.Value > DateTimeOffset.UtcNow)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' is currently locked out and is not eligible for property submission operations."
-            });
-        }
-
-        if (!user.HasAgentRole)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' does not have the '{AppRoles.Agent}' role and is not eligible for property submission operations."
-            });
-        }
-
-        return null;
-    }
-
-    private static async Task<IResult> ExecuteSerializableAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            try
-            {
-                await using var transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "Concurrency conflict: another concurrent update modified the property submission or related records. Please retry."
-                    });
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Concurrency conflict: the property submission was modified concurrently."
-                });
-            }
-            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Unable to save the property submission update due to a database constraint conflict."
-                });
-            }
-        }
-
-        return Results.Conflict(new
-        {
-            message = "Concurrency conflict: unable to complete the property submission update due to concurrent modifications."
-        });
-    }
-
-    private static bool IsTransientSerializationDeadlock(Exception ex) =>
-        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
-        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
-
-    private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
-
     private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(
         ITenantDbContextFactory tenantDbContextFactory,
         int companyId,
@@ -982,7 +747,7 @@ public static class PropertySubmissionEndpoints
         }
         catch (TenantAccessForbiddenException)
         {
-            return (null, Forbidden("Forbidden: you do not have permission to access resources belonging to another company."));
+            return (null, CompanyAgentAccessHelper.Forbidden("Forbidden: you do not have permission to access resources belonging to another company."));
         }
         catch (InvalidOperationException ex) when (ex.Message.StartsWith("No active tenant database registration", StringComparison.Ordinal))
         {

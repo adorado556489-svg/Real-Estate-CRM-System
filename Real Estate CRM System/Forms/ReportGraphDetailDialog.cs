@@ -1,5 +1,6 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Services;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Models;
 using RealEstate.desktop.Styling;
 
@@ -159,6 +160,8 @@ internal sealed class ReportGraphDetailDialog : Form
         canvas.Controls.AddRange([_lblHeaderTitle, _lblHeaderSubtitle, _lblHeaderMeta, _chartCard, _tableCard]);
 
         _lblExportStatus.AutoSize = false;
+        _lblExportStatus.AutoEllipsis = true;
+        _lblExportStatus.UseMnemonic = false;
         _lblExportStatus.TextAlign = ContentAlignment.MiddleLeft;
         _lblExportStatus.ForeColor = Theme.TextSecondary;
         _lblExportStatus.Font = Theme.GetFont(ThemeFont.Small, this);
@@ -508,8 +511,8 @@ internal sealed class ReportGraphDetailDialog : Form
         int btnY = (footerHeight - btnH) / 2;
         int gap = this.Px(10);
 
-        int closeW = this.Px(104);
-        int exportW = this.Px(168);
+        int closeW = GridStyler.MeasureButtonWidth(this, _btnClose, 104);
+        int exportW = GridStyler.MeasureButtonWidth(this, _btnExportCsv, 168);
 
         _btnClose.SetBounds(footerWidth - padX - closeW, btnY, closeW, btnH);
         _btnExportCsv.SetBounds(_btnClose.Left - gap - exportW, btnY, exportW, btnH);

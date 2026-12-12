@@ -17,5 +17,7 @@ namespace RealEstate.infrastructure.identity
         bool IsAdmin { get; }
 
         bool IsAgent { get; }
+
+        bool IsSuperAdmin => false;
     }
 }

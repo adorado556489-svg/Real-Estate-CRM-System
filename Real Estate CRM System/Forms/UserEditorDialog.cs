@@ -1,6 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -12,7 +13,7 @@ namespace RealEstate.desktop.Forms;
 /// </summary>
 public sealed class UserEditorDialog : Form
 {
-    private readonly CrmApiClient _api;
+    private readonly AgentsUsersController _controller;
     private readonly CompanyUserDto? _existing;
     private readonly bool _isSelf;
     private readonly CancellationTokenSource _dialogCts = new();
@@ -43,21 +44,37 @@ public sealed class UserEditorDialog : Form
     public CompanyUserDto? SavedUser { get; private set; }
 
     public UserEditorDialog(CrmApiClient api)
-        : this(api, existing: null, internalInit: true)
+        : this(
+            new AgentsUsersController(api ?? throw new ArgumentNullException(nameof(api))),
+            existing: null,
+            internalInit: true)
     {
     }
 
     public UserEditorDialog(CrmApiClient api, CompanyUserDto existing)
-        : this(api, existing ?? throw new ArgumentNullException(nameof(existing)), internalInit: true)
+        : this(
+            new AgentsUsersController(api ?? throw new ArgumentNullException(nameof(api))),
+            existing ?? throw new ArgumentNullException(nameof(existing)),
+            internalInit: true)
     {
     }
 
-    private UserEditorDialog(CrmApiClient api, CompanyUserDto? existing, bool internalInit)
+    public UserEditorDialog(AgentsUsersController controller)
+        : this(controller, existing: null, internalInit: true)
+    {
+    }
+
+    public UserEditorDialog(AgentsUsersController controller, CompanyUserDto existing)
+        : this(controller, existing ?? throw new ArgumentNullException(nameof(existing)), internalInit: true)
+    {
+    }
+
+    private UserEditorDialog(AgentsUsersController controller, CompanyUserDto? existing, bool internalInit)
     {
         _ = internalInit;
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _existing = existing;
-        _isSelf = existing is not null && string.Equals(existing.Id, _api.Session.User?.Id, StringComparison.Ordinal);
+        _isSelf = existing is not null && _controller.IsCurrentUser(existing.Id);
 
         Text = existing is null
             ? "Create Company User"
@@ -137,6 +154,7 @@ public sealed class UserEditorDialog : Form
         };
         _cmbRole.Items.AddRange([AppRoles.Admin, AppRoles.Agent]);
         SelectMatchingRole(existing?.Role ?? AppRoles.Agent);
+        GridStyler.ConfigureAutoDropDownWidth(_cmbRole, this);
 
         if (_isSelf)
         {
@@ -266,7 +284,7 @@ public sealed class UserEditorDialog : Form
             new Rectangle(pad, this.Px(14), width, this.Px(26)),
             Theme.TextPrimary);
 
-        string companyName = _api.Session.Company?.CompanyName ?? "Active Company";
+        string companyName = _controller.GetCompanyDisplayName();
         string subLine = _existing is null
             ? $"New user is created in {companyName} with IsActive = true and lockout protection enabled."
             : _isSelf
@@ -380,7 +398,7 @@ public sealed class UserEditorDialog : Form
             return;
         }
 
-        if (!_api.Session.IsAdmin)
+        if (!_controller.IsAdmin)
         {
             ShowError("Only Administrators can create or update company users.");
             return;
@@ -493,6 +511,7 @@ public sealed class UserEditorDialog : Form
 
         try
         {
+            CompanyUserMutationResult result;
             if (_existing is null)
             {
                 var dto = new CreateUserDto
@@ -505,7 +524,7 @@ public sealed class UserEditorDialog : Form
                     Password = _txtPassword!.Text,
                     Role = role,
                 };
-                SavedUser = await _api.CreateCompanyUserAsync(dto, _dialogCts.Token);
+                result = await _controller.CreateUserAsync(dto, _dialogCts.Token);
             }
             else
             {
@@ -518,63 +537,53 @@ public sealed class UserEditorDialog : Form
                     PhoneNumber = phone,
                     Role = role,
                 };
-                SavedUser = await _api.UpdateCompanyUserAsync(_existing.Id, dto, _dialogCts.Token);
+                result = await _controller.UpdateUserAsync(_existing.Id, dto, _dialogCts.Token);
             }
 
-            if (!IsDisposed)
+            if (IsDisposed || result.WasCanceled)
             {
-                ClearPasswordInputs();
-                DialogResult = DialogResult.OK;
-                Close();
-            }
-        }
-        catch (OperationCanceledException) when (_dialogCts.IsCancellationRequested)
-        {
-            // Dialog closed while saving.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                if (!IsDisposed)
-                {
-                    ClearPasswordInputs();
-                    DialogResult = DialogResult.Cancel;
-                    Close();
-                }
-
                 return;
             }
 
-            if (!IsDisposed)
+            if (result.SessionExpired)
             {
-                var fieldMap = new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase)
-                {
-                    ["FirstName"] = _txtFirstName,
-                    ["MiddleName"] = _txtMiddleName,
-                    ["LastName"] = _txtLastName,
-                    ["Email"] = _txtEmail,
-                    ["PhoneNumber"] = _txtPhone,
-                    ["Role"] = _cmbRole,
-                };
-                if (_txtPassword is not null) fieldMap["Password"] = _txtPassword;
+                ClearPasswordInputs();
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
 
-                bool focused = _validation.ApplyApiFieldErrors(ex, fieldMap);
-                if (!focused && ex.IsConflict)
+            if (!result.Succeeded)
+            {
+                if (result.ApiError is not null)
                 {
-                    _validation.MarkInvalid(_txtEmail);
-                    _validation.FocusFirstInvalid();
+                    var fieldMap = new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["FirstName"] = _txtFirstName,
+                        ["MiddleName"] = _txtMiddleName,
+                        ["LastName"] = _txtLastName,
+                        ["Email"] = _txtEmail,
+                        ["PhoneNumber"] = _txtPhone,
+                        ["Role"] = _cmbRole,
+                    };
+                    if (_txtPassword is not null) fieldMap["Password"] = _txtPassword;
+
+                    bool focused = _validation.ApplyApiFieldErrors(result.ApiError, fieldMap);
+                    if (!focused && result.ApiError.IsConflict)
+                    {
+                        _validation.MarkInvalid(_txtEmail);
+                        _validation.FocusFirstInvalid();
+                    }
                 }
 
-                ShowError(ex.Message);
+                ShowError(result.ErrorMessage ?? InputValidation.FriendlyUnexpectedSaveError("saving this user account"));
+                return;
             }
-        }
-        catch (Exception)
-        {
-            if (!IsDisposed)
-            {
-                ShowError(InputValidation.FriendlyUnexpectedSaveError("saving this user account"));
-            }
+
+            SavedUser = result.User;
+            ClearPasswordInputs();
+            DialogResult = DialogResult.OK;
+            Close();
         }
         finally
         {

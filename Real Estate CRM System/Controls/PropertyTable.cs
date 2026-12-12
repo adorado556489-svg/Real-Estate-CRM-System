@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Models;
 using RealEstate.desktop.Styling;
 
@@ -177,12 +176,17 @@ public sealed class PropertyTable : DataGridView
         }
 
         var tableFont = Theme.GetFont(ThemeFont.Table, this);
-        var badgeFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
+        var headerFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
         int slack = this.Px(4);
-        int typeWidth = this.Px(60);
-        int priceWidth = this.Px(60);
-        int agentWidth = this.Px(60);
-        int statusWidth = this.Px(60);
+        int HeaderW(string name) => FindColumn(name) is { } col
+            ? TextDraw.Measure(col.HeaderText, headerFont).Width
+            : 0;
+
+        int propWidth = Math.Max(this.Px(160), HeaderW(PropertyColumn));
+        int typeWidth = Math.Max(this.Px(60), HeaderW(TypeColumn));
+        int priceWidth = Math.Max(this.Px(60), HeaderW(PriceColumn));
+        int agentWidth = Math.Max(this.Px(60), HeaderW(AgentColumn));
+        int statusWidth = Math.Max(this.Px(60), HeaderW(StatusColumn));
 
         foreach (DataGridViewRow row in Rows)
         {
@@ -194,14 +198,14 @@ public sealed class PropertyTable : DataGridView
             typeWidth = Math.Max(typeWidth, TextDraw.Measure(property.Type, tableFont).Width);
             priceWidth = Math.Max(priceWidth, TextDraw.Measure(Formatters.Currency(property.Price), tableFont).Width);
             agentWidth = Math.Max(agentWidth, TextDraw.Measure(property.Agent, tableFont).Width);
-            statusWidth = Math.Max(statusWidth, BadgeWidth(property.Status, badgeFont));
+            statusWidth = Math.Max(statusWidth, Badge.MeasureWidth(this, property.Status));
         }
 
         int avatarSpace = this.Px(24 + 8);
-        SetMinimumWidth(PropertyColumn, this.Px(200));
+        SetMinimumWidth(PropertyColumn, propWidth + CellPadding + slack);
         SetMinimumWidth(TypeColumn, typeWidth + CellPadding + slack);
         SetMinimumWidth(PriceColumn, priceWidth + CellPadding + slack);
-        SetMinimumWidth(AgentColumn, avatarSpace + agentWidth + CellPadding + slack);
+        SetMinimumWidth(AgentColumn, Math.Max(avatarSpace + agentWidth, HeaderW(AgentColumn)) + CellPadding + slack);
         SetMinimumWidth(StatusColumn, statusWidth + CellPadding + slack);
 
         RequiredWidth = Columns.Cast<DataGridViewColumn>()
@@ -488,7 +492,7 @@ public sealed class PropertyTable : DataGridView
                 {
                     var clip = g.Clip;
                     g.SetClip(cell);
-                    Badge.Draw(g, this, status, content.X, centerY, alignRight: false);
+                    Badge.Draw(g, this, status, content.X, centerY, alignRight: false, maxWidth: content.Width);
                     g.Clip = clip;
                 }
 

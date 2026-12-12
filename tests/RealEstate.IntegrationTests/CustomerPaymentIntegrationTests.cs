@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.domain.entities;
 using RealEstate.IntegrationTests.Infrastructure;
@@ -202,7 +203,7 @@ public sealed class CustomerPaymentIntegrationTests
 
         using var agentClient = TestJwtHelper.CreateAuthenticatedClient(_fixture.Factory, agentA);
 
-        var initialSummary = await agentClient.GetFromJsonAsync<CustomerPaymentEndpoints.OpportunityPaymentSummaryResponse>(
+        var initialSummary = await agentClient.GetFromJsonAsync<OpportunityPaymentSummaryResponse>(
             $"{OpportunitiesBasePath}/{deal.Opportunity.SalesOpportunityId}/payments", JsonOptions);
         Assert.NotNull(initialSummary);
         Assert.Equal(DealPaymentProgressStatuses.Unpaid, initialSummary!.PaymentProgressStatus);
@@ -222,7 +223,7 @@ public sealed class CustomerPaymentIntegrationTests
         });
 
         Assert.Equal(HttpStatusCode.Created, partialResp.StatusCode);
-        var partialDto = await partialResp.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentResponse>(JsonOptions);
+        var partialDto = await partialResp.Content.ReadFromJsonAsync<CustomerPaymentResponse>(JsonOptions);
         Assert.NotNull(partialDto);
         Assert.NotNull(partialResp.Headers.Location);
         Assert.EndsWith($"{PaymentsBasePath}/{partialDto!.CustomerPaymentId}", partialResp.Headers.Location!.ToString(), StringComparison.OrdinalIgnoreCase);
@@ -244,7 +245,7 @@ public sealed class CustomerPaymentIntegrationTests
         });
 
         Assert.Equal(HttpStatusCode.Created, finalResp.StatusCode);
-        var finalDto = await finalResp.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentResponse>(JsonOptions);
+        var finalDto = await finalResp.Content.ReadFromJsonAsync<CustomerPaymentResponse>(JsonOptions);
         Assert.NotNull(finalDto);
         Assert.Equal(CustomerPaymentTypes.FinancingDisbursement, finalDto!.PaymentType);
         Assert.Equal(CustomerPaymentMethods.Other, finalDto.PaymentMethod);
@@ -260,7 +261,7 @@ public sealed class CustomerPaymentIntegrationTests
         // Regression check: GET /payments with multiple payments belonging to the same SalesOpportunityId
         var listResp = await agentClient.GetAsync($"{PaymentsBasePath}?salesOpportunityId={deal.Opportunity.SalesOpportunityId}");
         Assert.Equal(HttpStatusCode.OK, listResp.StatusCode);
-        var listDto = await listResp.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.PaginatedCustomerPaymentsResponse>(JsonOptions);
+        var listDto = await listResp.Content.ReadFromJsonAsync<PaginatedCustomerPaymentsResponse>(JsonOptions);
         Assert.NotNull(listDto);
         Assert.Equal(2, listDto!.TotalCount);
         Assert.Equal(2, listDto.Items.Count);
@@ -275,7 +276,7 @@ public sealed class CustomerPaymentIntegrationTests
             Assert.Equal(AppRoles.Agent, item.RecordedByRole);
         });
 
-        var customerHistory = await agentClient.GetFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentHistoryResponse>(
+        var customerHistory = await agentClient.GetFromJsonAsync<CustomerPaymentHistoryResponse>(
             $"{CustomersBasePath}/{deal.Customer.CustomerId}/payments", JsonOptions);
         Assert.NotNull(customerHistory);
         Assert.False(string.IsNullOrWhiteSpace(customerHistory!.AssignedAgentFullName));
@@ -398,7 +399,7 @@ public sealed class CustomerPaymentIntegrationTests
             idempotencyKey
         });
         Assert.Equal(HttpStatusCode.Created, firstResp.StatusCode);
-        var firstDto = await firstResp.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentResponse>(JsonOptions);
+        var firstDto = await firstResp.Content.ReadFromJsonAsync<CustomerPaymentResponse>(JsonOptions);
         Assert.NotNull(firstDto);
 
         // Duplicate IdempotencyKey blocked
@@ -445,7 +446,7 @@ public sealed class CustomerPaymentIntegrationTests
             $"{PaymentsBasePath}/{firstDto.CustomerPaymentId}/void",
             new { reason = "Returned check NSF" });
         Assert.Equal(HttpStatusCode.OK, adminVoid.StatusCode);
-        var voidedDto = await adminVoid.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentResponse>(JsonOptions);
+        var voidedDto = await adminVoid.Content.ReadFromJsonAsync<CustomerPaymentResponse>(JsonOptions);
         Assert.NotNull(voidedDto);
         Assert.Equal(CustomerPaymentStatuses.Voided, voidedDto!.Status);
         Assert.Equal(adminA.UserId, voidedDto.ReversedByUserId);
@@ -476,7 +477,7 @@ public sealed class CustomerPaymentIntegrationTests
             referenceNumber = reference
         });
         Assert.Equal(HttpStatusCode.Created, replacementResp.StatusCode);
-        var replacementDto = await replacementResp.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentResponse>(JsonOptions);
+        var replacementDto = await replacementResp.Content.ReadFromJsonAsync<CustomerPaymentResponse>(JsonOptions);
         Assert.NotNull(replacementDto);
         Assert.False(string.IsNullOrWhiteSpace(replacementDto!.RecordedByFullName));
         Assert.Equal(AppRoles.Admin, replacementDto.RecordedByRole);
@@ -485,7 +486,7 @@ public sealed class CustomerPaymentIntegrationTests
             $"{PaymentsBasePath}/{replacementDto.CustomerPaymentId}/refund",
             new { reason = "Client escrow refund" });
         Assert.Equal(HttpStatusCode.OK, adminRefund.StatusCode);
-        var refundedDto = await adminRefund.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentResponse>(JsonOptions);
+        var refundedDto = await adminRefund.Content.ReadFromJsonAsync<CustomerPaymentResponse>(JsonOptions);
         Assert.Equal(CustomerPaymentStatuses.Refunded, refundedDto!.Status);
         Assert.False(string.IsNullOrWhiteSpace(refundedDto.ReversedByFullName));
         Assert.Equal(AppRoles.Admin, refundedDto.ReversedByRole);
@@ -518,7 +519,7 @@ public sealed class CustomerPaymentIntegrationTests
             paymentMethod = CustomerPaymentMethods.OnlinePayment
         });
         Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
-        var paymentDto = await createResp.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentResponse>(JsonOptions);
+        var paymentDto = await createResp.Content.ReadFromJsonAsync<CustomerPaymentResponse>(JsonOptions);
         Assert.NotNull(paymentDto);
 
         // Cross-Agent and Cross-Company denials before reassignment
@@ -531,7 +532,7 @@ public sealed class CustomerPaymentIntegrationTests
         // Admin reassigns Lead from agent1 -> agent2
         var assignResp = await adminAClient.PatchAsJsonAsync(
             $"{LeadsBasePath}/{deal.Lead.LeadId}/assign",
-            new LeadEndpoints.AssignLeadRequest { AssignedAgentUserId = agent2.UserId });
+            new AssignLeadRequest { AssignedAgentUserId = agent2.UserId });
         Assert.Equal(HttpStatusCode.OK, assignResp.StatusCode);
 
         await using (var tenantDb = CreateTenantADbContext())

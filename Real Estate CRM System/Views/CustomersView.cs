@@ -1,4 +1,5 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
 using RealEstate.desktop.Services;
@@ -7,7 +8,7 @@ using RealEstate.desktop.Styling;
 namespace RealEstate.desktop.Views;
 
 /// <summary>
-/// Role-aware read-only Customers workspace backed by RealEstate.api
+/// Role-aware read-only Customers workspace backed by <see cref="CustomersController"/>
 /// (/companies/{companyId}/databases/{companyDatabaseId}/customers).
 /// Admin can view and filter all company Customers; Agents can view only Customers from their own assigned Leads.
 /// </summary>
@@ -20,12 +21,7 @@ public sealed class CustomersView : UserControl, IScrollHost
         Error,
     }
 
-    private sealed record AgentFilterOption(string Label, string? AgentUserId)
-    {
-        public override string ToString() => Label;
-    }
-
-    private readonly CrmApiClient _api;
+    private readonly CustomersController _controller;
     private readonly CancellationTokenSource _viewCts = new();
     private readonly System.Windows.Forms.Timer _searchDebounceTimer;
     private CancellationTokenSource? _loadCts;
@@ -65,38 +61,35 @@ public sealed class CustomersView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("CustomerCode", 118, 92f),
-        new("CustomerType", 86, 74f),
-        new("FullName", 136, 140f),
-        new("Contact", 156, 168f),
-        new("LeadCode", 114, 92f),
-        new("Status", 92, 82f),
-        new("AssignedAgent", 116, 102f),
-        new("ConvertedAt", 104, 88f),
+        new("CustomerCode", 124, 94f),
+        new("CustomerType", 96, 76f),
+        new("FullName", 168, 140f),
+        new("Contact", 190, 168f),
+        new("LeadCode", 122, 94f),
+        new("Status", 112, 86f),
+        new("AssignedAgent", 136, 108f),
+        new("ConvertedAt", 132, 92f),
     ];
 
-    private PaginatedCustomersDto? _lastPage;
-    private List<CustomerDto> _pageItems = [];
-    private List<AgentDirectoryItemDto> _agents = [];
-    private Dictionary<string, AgentDirectoryItemDto> _agentLookup = new(StringComparer.Ordinal);
-
-    private int _currentPage = CustomerQuery.DefaultPage;
-    private int _pageSize = CustomerQuery.DefaultPageSize;
     private bool _isLoading;
-    private bool _hasLoadError;
     private bool _isBindingGrid;
     private bool _isSyncingFilters;
     private bool _isInitialized;
     private bool _layingOutCanvas;
     private int _scrollOffset;
 
-    private bool IsAdmin => _api.Session.IsAdmin;
+    private bool IsAdmin => _controller.IsAdmin;
 
     public event EventHandler<int>? NavigateToLeadRequested;
 
     public CustomersView(CrmApiClient api)
+        : this(new CustomersController(api))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public CustomersView(CustomersController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         _searchDebounceTimer = new System.Windows.Forms.Timer { Interval = 320 };
         _searchDebounceTimer.Tick += async (_, _) =>
@@ -174,6 +167,7 @@ public sealed class CustomersView : UserControl, IScrollHost
             };
             _cmbTypeFilter.Items.AddRange(["All Types", LeadTypes.Buyer, LeadTypes.Seller]);
             _cmbTypeFilter.SelectedIndex = 0;
+            GridStyler.ConfigureAutoDropDownWidth(_cmbTypeFilter, this);
             _cmbTypeFilter.SelectedIndexChanged += async (_, _) =>
             {
                 if (!_isSyncingFilters)
@@ -191,6 +185,7 @@ public sealed class CustomersView : UserControl, IScrollHost
             _cmbStatusFilter.Items.Add("All Statuses");
             _cmbStatusFilter.Items.AddRange(CustomerStatuses.All);
             _cmbStatusFilter.SelectedIndex = 0;
+            GridStyler.ConfigureAutoDropDownWidth(_cmbStatusFilter, this);
             _cmbStatusFilter.SelectedIndexChanged += async (_, _) =>
             {
                 if (!_isSyncingFilters)
@@ -208,6 +203,7 @@ public sealed class CustomersView : UserControl, IScrollHost
                     ForeColor = Theme.TextPrimary,
                 };
                 PopulateAgentFilterOptions();
+                GridStyler.ConfigureAutoDropDownWidth(_cmbAgentFilter, this);
                 _cmbAgentFilter.SelectedIndexChanged += async (_, _) =>
                 {
                     if (!_isSyncingFilters)
@@ -345,10 +341,10 @@ public sealed class CustomersView : UserControl, IScrollHost
             {
                 if (!_isSyncingFilters &&
                     int.TryParse(_cmbPageSize.SelectedItem?.ToString(), out int parsed) &&
-                    parsed != _pageSize)
+                    parsed != _controller.PageSize)
                 {
-                    _pageSize = parsed;
-                    _currentPage = 1;
+                    _controller.PageSize = parsed;
+                    _controller.CurrentPage = 1;
                     await LoadCustomersAsync();
                 }
             };
@@ -356,9 +352,9 @@ public sealed class CustomersView : UserControl, IScrollHost
             _btnPrevPage = new SecondaryButton { Text = "Previous", Enabled = false };
             _btnPrevPage.Click += async (_, _) =>
             {
-                if (_currentPage > 1 && !_isLoading)
+                if (_controller.CurrentPage > 1 && !_isLoading)
                 {
-                    _currentPage--;
+                    _controller.CurrentPage--;
                     await LoadCustomersAsync();
                 }
             };
@@ -366,9 +362,9 @@ public sealed class CustomersView : UserControl, IScrollHost
             _btnNextPage = new SecondaryButton { Text = "Next", Enabled = false };
             _btnNextPage.Click += async (_, _) =>
             {
-                if (_lastPage is not null && _currentPage < _lastPage.TotalPages && !_isLoading)
+                if (_controller.LastPage is not null && _controller.CurrentPage < _controller.LastPage.TotalPages && !_isLoading)
                 {
-                    _currentPage++;
+                    _controller.CurrentPage++;
                     await LoadCustomersAsync();
                 }
             };
@@ -606,12 +602,28 @@ public sealed class CustomersView : UserControl, IScrollHost
                 LayoutFilterRow(area.Left, nextY + (btnH - ctrlH) / 2, searchW, typeW, statusW, agentFilterW, gap, ctrlH);
                 nextY += btnH + sectionGap;
             }
-            else
+            else if (area.Width - filterTotalW - gap >= minSearchW)
             {
-                int searchW = Math.Max(this.Px(150), area.Width - filterTotalW - gap);
+                int searchW = Math.Max(minSearchW, area.Width - filterTotalW - gap);
                 LayoutFilterRow(area.Left, nextY + (btnH - ctrlH) / 2, searchW, typeW, statusW, agentFilterW, gap, ctrlH);
 
                 int row2Y = nextY + btnH + rowGap;
+                _btnRefresh.Bounds = new Rectangle(area.Right - refreshW, row2Y, refreshW, btnH);
+                _btnResetFilters.Bounds = new Rectangle(_btnRefresh.Left - gap - resetW, row2Y, resetW, btnH);
+                nextY = row2Y + btnH + sectionGap;
+            }
+            else
+            {
+                _txtSearch.Bounds = new Rectangle(area.Left, nextY + (btnH - ctrlH) / 2, area.Width, ctrlH);
+                int row2Y = nextY + ctrlH + rowGap;
+                int filterY = row2Y + (btnH - ctrlH) / 2;
+                _cmbTypeFilter.Bounds = new Rectangle(area.Left, filterY, typeW, ctrlH);
+                _cmbStatusFilter.Bounds = new Rectangle(_cmbTypeFilter.Right + gap, filterY, statusW, ctrlH);
+                if (_cmbAgentFilter is not null)
+                {
+                    _cmbAgentFilter.Bounds = new Rectangle(_cmbStatusFilter.Right + gap, filterY, agentFilterW, ctrlH);
+                }
+
                 _btnRefresh.Bounds = new Rectangle(area.Right - refreshW, row2Y, refreshW, btnH);
                 _btnResetFilters.Bounds = new Rectangle(_btnRefresh.Left - gap - resetW, row2Y, resetW, btnH);
                 nextY = row2Y + btnH + sectionGap;
@@ -737,27 +749,7 @@ public sealed class CustomersView : UserControl, IScrollHost
 
     private void UpdateSubtitle()
     {
-        var company = _api.Session.Company;
-        string companyText = company is not null && !string.IsNullOrWhiteSpace(company.CompanyName)
-            ? company.CompanyName
-            : "Active Company";
-
-        int? dbId = _api.Session.ActiveCompanyDatabaseId;
-        var dbSummary = dbId.HasValue
-            ? _api.Session.TenantDatabases.FirstOrDefault(db => db.CompanyDatabaseId == dbId.Value)
-            : null;
-
-        string dbText = dbSummary is not null && !string.IsNullOrWhiteSpace(dbSummary.CompanyName)
-            ? dbSummary.CompanyName
-            : dbId.HasValue
-                ? $"Database {dbId.Value}"
-                : "Tenant Database";
-
-        string scope = IsAdmin
-            ? "Company-wide converted customer directory"
-            : "Customers converted from your assigned Qualified leads";
-
-        _pageTitle.Subtitle = $"{companyText} • {dbText} — {scope}";
+        _pageTitle.Subtitle = _controller.BuildHeaderSubtitle();
     }
 
     private async Task ResetAllFiltersAsync()
@@ -774,7 +766,7 @@ public sealed class CustomersView : UserControl, IScrollHost
                 _cmbAgentFilter.SelectedIndex = 0;
             }
 
-            _currentPage = CustomerQuery.DefaultPage;
+            _controller.CurrentPage = CustomerQuery.DefaultPage;
         }
         finally
         {
@@ -786,14 +778,14 @@ public sealed class CustomersView : UserControl, IScrollHost
 
     private Task ResetPageAndLoadAsync()
     {
-        _currentPage = 1;
+        _controller.CurrentPage = 1;
         return LoadCustomersAsync();
     }
 
     private async Task RefreshCustomersAndAgentsAsync()
     {
         var loadTask = LoadCustomersAsync();
-        if (_agentLookup.Count == 0)
+        if (_controller.AgentLookup.Count == 0)
         {
             var agentsTask = LoadAgentDirectorySafeAsync();
             await Task.WhenAll(loadTask, agentsTask);
@@ -805,37 +797,16 @@ public sealed class CustomersView : UserControl, IScrollHost
 
     private async Task LoadAgentDirectorySafeAsync()
     {
-        try
+        var result = await _controller.LoadAgentDirectoryAsync(_viewCts.Token);
+        if (IsDisposed || result.WasCanceled || result.SessionExpired || !result.Succeeded)
         {
-            var agents = await _api.GetAgentsAsync(includeInactive: IsAdmin, search: null, _viewCts.Token);
-            if (IsDisposed)
-            {
-                return;
-            }
+            return;
+        }
 
-            _agents = agents;
-            _agentLookup = agents
-                .Where(a => !string.IsNullOrWhiteSpace(a.Id))
-                .GroupBy(a => a.Id, StringComparer.Ordinal)
-                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-
-            PopulateAgentFilterOptions();
-            if (_pageItems.Count > 0)
-            {
-                BindGrid(selectCustomerId: GetSelectedCustomer()?.CustomerId);
-            }
-        }
-        catch (OperationCanceledException) when (_viewCts.IsCancellationRequested)
+        PopulateAgentFilterOptions();
+        if (_controller.PageItems.Count > 0)
         {
-            // View disposed.
-        }
-        catch (ApiClientException ex) when (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-        {
-            // Handled via UserSession.NotifyUnauthorized.
-        }
-        catch
-        {
-            // Agent lookup is best-effort for friendly names.
+            BindGrid(selectCustomerId: GetSelectedCustomer()?.CustomerId);
         }
     }
 
@@ -846,21 +817,15 @@ public sealed class CustomersView : UserControl, IScrollHost
             return;
         }
 
-        var prev = _cmbAgentFilter.SelectedItem as AgentFilterOption;
+        var prev = _cmbAgentFilter.SelectedItem as CustomerAgentFilterOption;
+        var options = _controller.GetAgentFilterOptions();
         _isSyncingFilters = true;
         try
         {
             _cmbAgentFilter.Items.Clear();
-            _cmbAgentFilter.Items.Add(new AgentFilterOption("All Agents", null));
-            foreach (var agent in _agents)
+            foreach (var option in options)
             {
-                string label = LeadDialogHelper.FormatAgentNameAndEmail(agent);
-                if (!agent.IsActive)
-                {
-                    label = $"{label} (Inactive)";
-                }
-
-                _cmbAgentFilter.Items.Add(new AgentFilterOption(label, agent.Id));
+                _cmbAgentFilter.Items.Add(option);
             }
 
             int idxToSelect = 0;
@@ -868,7 +833,7 @@ public sealed class CustomersView : UserControl, IScrollHost
             {
                 for (int i = 0; i < _cmbAgentFilter.Items.Count; i++)
                 {
-                    if (_cmbAgentFilter.Items[i] is AgentFilterOption opt &&
+                    if (_cmbAgentFilter.Items[i] is CustomerAgentFilterOption opt &&
                         string.Equals(opt.AgentUserId, prev.AgentUserId, StringComparison.Ordinal))
                     {
                         idxToSelect = i;
@@ -887,7 +852,7 @@ public sealed class CustomersView : UserControl, IScrollHost
 
     public async Task LoadCustomersAsync(int? selectCustomerIdAfterLoad = null)
     {
-        if (IsDisposed || !_api.Session.IsAuthenticated || !_api.Session.ActiveCompanyDatabaseId.HasValue)
+        if (IsDisposed || !_controller.IsAuthenticated || !_controller.ActiveCompanyDatabaseId.HasValue)
         {
             return;
         }
@@ -900,7 +865,6 @@ public sealed class CustomersView : UserControl, IScrollHost
         int? preferredId = selectCustomerIdAfterLoad ?? GetSelectedCustomer()?.CustomerId;
 
         _isLoading = true;
-        _hasLoadError = false;
         HideBanner();
         UpdateActionState();
         UpdatePaginationControls();
@@ -912,70 +876,35 @@ public sealed class CustomersView : UserControl, IScrollHost
 
             string? typeFilter = _cmbTypeFilter.SelectedIndex > 0 ? _cmbTypeFilter.SelectedItem?.ToString() : null;
             string? statusFilter = _cmbStatusFilter.SelectedIndex > 0 ? _cmbStatusFilter.SelectedItem?.ToString() : null;
-            string? agentFilter = IsAdmin ? (_cmbAgentFilter?.SelectedItem as AgentFilterOption)?.AgentUserId : null;
+            string? agentFilter = IsAdmin ? (_cmbAgentFilter?.SelectedItem as CustomerAgentFilterOption)?.AgentUserId : null;
             string? search = string.IsNullOrWhiteSpace(_txtSearch.Text) ? null : _txtSearch.Text.Trim();
 
-            var pageResponse = await _api.GetCustomersAsync(
+            var result = await _controller.LoadCustomersAsync(
                 new CustomerQuery
                 {
                     Search = search,
                     CustomerType = typeFilter,
                     Status = statusFilter,
                     AssignedAgentUserId = agentFilter,
-                    Page = _currentPage,
-                    PageSize = _pageSize,
+                    Page = _controller.CurrentPage,
+                    PageSize = _controller.PageSize,
                 },
                 cts.Token);
 
-            if (IsDisposed || cts.IsCancellationRequested)
+            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired || result.MissingActiveDatabase)
             {
                 return;
             }
 
-            if (pageResponse.TotalPages > 0 && _currentPage > pageResponse.TotalPages)
+            if (!result.Succeeded)
             {
-                _currentPage = pageResponse.TotalPages;
-                _isLoading = false;
-                await LoadCustomersAsync(selectCustomerIdAfterLoad);
+                BindGrid(selectCustomerId: null);
+                ShowBanner(result.ErrorMessage ?? "Unable to load customers.", BannerKind.Error, showRetry: true);
                 return;
             }
 
-            _lastPage = pageResponse;
-            _pageItems = pageResponse.Items.ToList();
-            _hasLoadError = false;
             HideBanner();
             BindGrid(preferredId);
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
-        {
-            // Superseded or disposed.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _hasLoadError = true;
-                _lastPage = null;
-                _pageItems = [];
-                BindGrid(selectCustomerId: null);
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _hasLoadError = true;
-                _lastPage = null;
-                _pageItems = [];
-                BindGrid(selectCustomerId: null);
-                ShowBanner($"Unexpected error while loading customers: {ex.Message}", BannerKind.Error, showRetry: true);
-            }
         }
         finally
         {
@@ -994,18 +923,19 @@ public sealed class CustomersView : UserControl, IScrollHost
 
     private void BindGrid(int? selectCustomerId)
     {
+        var pageItems = _controller.PageItems;
         _isBindingGrid = true;
         try
         {
             _grid.SuspendLayout();
             _grid.Rows.Clear();
 
-            int rowToSelect = _pageItems.Count > 0 ? 0 : -1;
-            for (int i = 0; i < _pageItems.Count; i++)
+            int rowToSelect = pageItems.Count > 0 ? 0 : -1;
+            for (int i = 0; i < pageItems.Count; i++)
             {
-                var customer = _pageItems[i];
+                var customer = pageItems[i];
                 string contact = string.Join(" • ", new[] { customer.Email, customer.PhoneNumber }.Where(s => !string.IsNullOrWhiteSpace(s)));
-                string agentDisplay = LeadDialogHelper.ResolveAgentDisplay(customer.AssignedAgentUserId, _agentLookup, _api.Session.User);
+                string agentDisplay = _controller.ResolveAgentDisplay(customer.AssignedAgentUserId);
 
                 int idx = _grid.Rows.Add(
                     customer.CustomerCode,
@@ -1046,7 +976,10 @@ public sealed class CustomersView : UserControl, IScrollHost
 
     private void UpdatePaginationControls()
     {
-        if (_hasLoadError)
+        var lastPage = _controller.LastPage;
+        var pageItems = _controller.PageItems;
+
+        if (_controller.HasLoadError)
         {
             _lblPageSummary.Text = "Unable to load customers.";
             _btnPrevPage.Enabled = false;
@@ -1054,7 +987,7 @@ public sealed class CustomersView : UserControl, IScrollHost
             return;
         }
 
-        if (_lastPage is null)
+        if (lastPage is null)
         {
             _lblPageSummary.Text = _isLoading ? "Loading customers from API..." : "Showing 0 customer(s).";
             _btnPrevPage.Enabled = false;
@@ -1062,21 +995,21 @@ public sealed class CustomersView : UserControl, IScrollHost
             return;
         }
 
-        int total = _lastPage.TotalCount;
-        int totalPages = Math.Max(1, _lastPage.TotalPages);
+        int total = lastPage.TotalCount;
+        int totalPages = Math.Max(1, lastPage.TotalPages);
         if (total == 0)
         {
             _lblPageSummary.Text = "Showing 0 customers.";
         }
         else
         {
-            int firstItem = ((_lastPage.Page - 1) * _lastPage.PageSize) + 1;
-            int lastItem = firstItem + _pageItems.Count - 1;
-            _lblPageSummary.Text = $"Showing {firstItem}–{lastItem} of {total} customer(s)  (Page {_lastPage.Page} of {totalPages})";
+            int firstItem = ((lastPage.Page - 1) * lastPage.PageSize) + 1;
+            int lastItem = firstItem + pageItems.Count - 1;
+            _lblPageSummary.Text = $"Showing {firstItem}–{lastItem} of {total} customer(s)  (Page {lastPage.Page} of {totalPages})";
         }
 
-        _btnPrevPage.Enabled = !_isLoading && _lastPage.Page > 1;
-        _btnNextPage.Enabled = !_isLoading && _lastPage.Page < _lastPage.TotalPages;
+        _btnPrevPage.Enabled = !_isLoading && lastPage.Page > 1;
+        _btnNextPage.Enabled = !_isLoading && lastPage.Page < lastPage.TotalPages;
     }
 
     private void UpdateEmptyStateOverlay()
@@ -1091,7 +1024,7 @@ public sealed class CustomersView : UserControl, IScrollHost
         {
             _lblEmptyState.Text = "Loading customers...";
         }
-        else if (_hasLoadError)
+        else if (_controller.HasLoadError)
         {
             _lblEmptyState.Text = "Unable to load customers. Use Retry above to try again.";
         }
@@ -1122,31 +1055,25 @@ public sealed class CustomersView : UserControl, IScrollHost
     private void UpdateActionState()
     {
         var selected = GetSelectedCustomer();
-        bool hasSelection = selected is not null;
+        var state = _controller.EvaluateActionState(selected, _isLoading);
 
-        _txtSearch.Enabled = !_isLoading;
-        _cmbTypeFilter.Enabled = !_isLoading;
-        _cmbStatusFilter.Enabled = !_isLoading;
+        _txtSearch.Enabled = state.CanEditFilters;
+        _cmbTypeFilter.Enabled = state.CanEditFilters;
+        _cmbStatusFilter.Enabled = state.CanEditFilters;
         if (_cmbAgentFilter is not null)
         {
-            _cmbAgentFilter.Enabled = !_isLoading;
+            _cmbAgentFilter.Enabled = state.CanEditFilters;
         }
 
-        _btnResetFilters.Enabled = !_isLoading;
-        _btnRefresh.Enabled = !_isLoading;
-        _btnRetry.Enabled = !_isLoading;
-        _cmbPageSize.Enabled = !_isLoading;
+        _btnResetFilters.Enabled = state.CanEditFilters;
+        _btnRefresh.Enabled = state.CanRefresh;
+        _btnRetry.Enabled = state.CanRetry;
+        _cmbPageSize.Enabled = state.CanEditFilters;
 
-        _btnDetails.Enabled = !_isLoading && hasSelection;
-        _btnViewLead.Enabled = !_isLoading && selected is { LeadIsActive: true };
+        _btnDetails.Enabled = state.CanViewDetails;
+        _btnViewLead.Enabled = state.CanViewLead;
 
-        _lblActionHint.Text = selected is null
-            ? (IsAdmin
-                ? "Select any company Customer to inspect conversion history and originating Lead details."
-                : "Select one of your Customers to view details or jump back to the originating Lead.")
-            : selected.LeadIsActive
-                ? $"Customer '{selected.CustomerCode}' ({selected.CustomerType}) • Converted from Lead '{selected.LeadCode}' ({selected.LeadStatus})."
-                : $"Customer '{selected.CustomerCode}' ({selected.CustomerType}) • Originating Lead '{selected.LeadCode}' is archived.";
+        _lblActionHint.Text = state.ActionHint;
     }
 
     private void ViewSelectedDetails()
@@ -1157,7 +1084,7 @@ public sealed class CustomersView : UserControl, IScrollHost
             return;
         }
 
-        using var dialog = new CustomerDetailsDialog(_api, selected, _agentLookup, allowNavigateToLead: true);
+        using var dialog = new CustomerDetailsDialog(_controller, selected, _controller.AgentLookup, allowNavigateToLead: true);
         dialog.ShowDialog(FindForm());
 
         if (IsDisposed)
@@ -1171,14 +1098,11 @@ public sealed class CustomersView : UserControl, IScrollHost
             return;
         }
 
-        if (_api.Session.IsAuthenticated && dialog.CurrentCustomer.CustomerId == selected.CustomerId)
+        if (_controller.IsAuthenticated &&
+            dialog.CurrentCustomer.CustomerId == selected.CustomerId &&
+            _controller.TryUpdateCachedCustomer(dialog.CurrentCustomer))
         {
-            int idx = _pageItems.FindIndex(c => c.CustomerId == selected.CustomerId);
-            if (idx >= 0)
-            {
-                _pageItems[idx] = dialog.CurrentCustomer;
-                BindGrid(selectCustomerId: selected.CustomerId);
-            }
+            BindGrid(selectCustomerId: selected.CustomerId);
         }
     }
 

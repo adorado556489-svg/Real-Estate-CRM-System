@@ -54,11 +54,6 @@ public sealed class JwtTokenService : IJwtTokenService
             throw new ArgumentException("Email is required to issue a JWT.", nameof(request));
         }
 
-        if (request.CompanyId <= 0)
-        {
-            throw new ArgumentException("CompanyId must be a positive integer.", nameof(request));
-        }
-
         var canonicalRole = AppRoles.All.FirstOrDefault(r =>
             string.Equals(r, request.Role?.Trim(), StringComparison.Ordinal));
 
@@ -66,6 +61,22 @@ public sealed class JwtTokenService : IJwtTokenService
         {
             throw new ArgumentException(
                 $"Role must match one of the supported roles ({string.Join(", ", AppRoles.All)}).",
+                nameof(request));
+        }
+
+        if (string.Equals(canonicalRole, AppRoles.SuperAdmin, StringComparison.Ordinal))
+        {
+            if (request.CompanyId.HasValue)
+            {
+                throw new ArgumentException(
+                    "CompanyId must be null for SuperAdmin tokens.",
+                    nameof(request));
+            }
+        }
+        else if (!request.CompanyId.HasValue || request.CompanyId.Value <= 0)
+        {
+            throw new ArgumentException(
+                "CompanyId must be a positive integer for company-scoped roles.",
                 nameof(request));
         }
 
@@ -86,18 +97,34 @@ public sealed class JwtTokenService : IJwtTokenService
             NotBefore = nowUtc,
             Expires = expiresAtUtc,
             SigningCredentials = _signingCredentials,
-            Claims = new Dictionary<string, object>(StringComparer.Ordinal)
-            {
-                [AuthClaimTypes.UserId] = userId,
-                [AuthClaimTypes.JwtId] = Guid.NewGuid().ToString("D"),
-                [AuthClaimTypes.Email] = email,
-                [AuthClaimTypes.CompanyId] = request.CompanyId.ToString(CultureInfo.InvariantCulture),
-                [AuthClaimTypes.Role] = canonicalRole,
-                [AuthClaimTypes.SecurityStamp] = securityStamp
-            }
+            Claims = CreateClaims(userId, email, request.CompanyId, canonicalRole, securityStamp)
         };
 
         var accessToken = TokenHandler.CreateToken(descriptor);
         return new IssuedJwtToken(accessToken, expiresAtUtc);
+    }
+
+    private static Dictionary<string, object> CreateClaims(
+        string userId,
+        string email,
+        int? companyId,
+        string canonicalRole,
+        string securityStamp)
+    {
+        var claims = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            [AuthClaimTypes.UserId] = userId,
+            [AuthClaimTypes.JwtId] = Guid.NewGuid().ToString("D"),
+            [AuthClaimTypes.Email] = email,
+            [AuthClaimTypes.Role] = canonicalRole,
+            [AuthClaimTypes.SecurityStamp] = securityStamp
+        };
+
+        if (companyId.HasValue)
+        {
+            claims[AuthClaimTypes.CompanyId] = companyId.Value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return claims;
     }
 }

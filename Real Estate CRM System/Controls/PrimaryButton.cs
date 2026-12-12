@@ -100,10 +100,10 @@ public sealed class PrimaryButton : InteractiveControl
         }
 
         var font = Theme.GetFont(ThemeFont.BodySemibold, this);
-        var textSize = TextDraw.Measure(g, Text, font);
+        var textSize = Text.Length > 0 ? TextDraw.Measure(g, Text, font) : Size.Empty;
         int iconWidth = _glyph.Length == 0 ? 0 : this.Px(16);
-        int gap = iconWidth > 0 ? this.Px(8) : 0;
-        int left = Math.Max(this.Px(8), (Width - (iconWidth + gap + textSize.Width)) / 2);
+        int gap = iconWidth > 0 && Text.Length > 0 ? this.Px(8) : 0;
+        int left = Math.Max(this.Px(6), (Width - (iconWidth + gap + textSize.Width)) / 2);
 
         if (iconWidth > 0)
         {
@@ -111,8 +111,11 @@ public sealed class PrimaryButton : InteractiveControl
                 new Rectangle(left, 0, iconWidth, Height), Theme.White, TextDraw.CenterMiddle);
         }
 
-        TextDraw.Draw(g, Text, font,
-            new Rectangle(left + iconWidth + gap, 0, Math.Max(0, Width - (left + iconWidth + gap) - this.Px(4)), Height),
-            Theme.White);
+        if (Text.Length > 0)
+        {
+            TextDraw.Draw(g, Text, font,
+                new Rectangle(left + iconWidth + gap, 0, Math.Max(0, Width - (left + iconWidth + gap) - this.Px(4)), Height),
+                Theme.White);
+        }
     }
 }

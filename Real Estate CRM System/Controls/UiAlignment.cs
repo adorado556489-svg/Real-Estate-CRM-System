@@ -1,4 +1,3 @@
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Styling;
 
 namespace RealEstate.desktop.Controls;

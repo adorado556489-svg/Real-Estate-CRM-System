@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.domain.entities;
 using RealEstate.IntegrationTests.Infrastructure;
@@ -221,11 +222,11 @@ public sealed class CommissionIntegrationTests
             activateImmediately = true
         });
         Assert.Equal(HttpStatusCode.Created, r2.StatusCode);
-        var activeRuleDto = await r2.Content.ReadFromJsonAsync<CommissionEndpoints.CommissionRuleResponse>(JsonOptions);
+        var activeRuleDto = await r2.Content.ReadFromJsonAsync<CommissionRuleResponse>(JsonOptions);
         Assert.NotNull(activeRuleDto);
 
         // Agent sees ONLY active rule on GET /commission-rules and gets 403 on isActive=false or mutations
-        var agentRulesResp = await agentAClient.GetFromJsonAsync<List<CommissionEndpoints.CommissionRuleResponse>>(
+        var agentRulesResp = await agentAClient.GetFromJsonAsync<List<CommissionRuleResponse>>(
             CommissionRulesBasePath, JsonOptions);
         Assert.NotNull(agentRulesResp);
         var singleRule = Assert.Single(agentRulesResp!);
@@ -263,7 +264,7 @@ public sealed class CommissionIntegrationTests
             activateImmediately = true
         });
         Assert.Equal(HttpStatusCode.Created, ruleAResp.StatusCode);
-        var ruleA = await ruleAResp.Content.ReadFromJsonAsync<CommissionEndpoints.CommissionRuleResponse>(JsonOptions);
+        var ruleA = await ruleAResp.Content.ReadFromJsonAsync<CommissionRuleResponse>(JsonOptions);
         Assert.NotNull(ruleA);
 
         // Seed Unconverted Buyer, Seller, Locked-Out Active Agent, and Inactive Agent deals
@@ -293,7 +294,7 @@ public sealed class CommissionIntegrationTests
             expectedRatePercent = 3.125m
         });
         Assert.Equal(HttpStatusCode.Created, createBuyerResp.StatusCode);
-        var buyerComm = await createBuyerResp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var buyerComm = await createBuyerResp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.NotNull(buyerComm);
         Assert.Equal(31_250.16m, buyerComm!.CommissionAmount);
         Assert.Equal("N/A (Unconverted)", buyerComm.DealPaymentProgressDisplay);
@@ -328,7 +329,7 @@ public sealed class CommissionIntegrationTests
             salesOpportunityId = sellerDeal.Opportunity.SalesOpportunityId
         });
         Assert.Equal(HttpStatusCode.Created, createSellerResp.StatusCode);
-        var sellerComm = await createSellerResp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var sellerComm = await createSellerResp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(4.5m, sellerComm!.AppliedRatePercent);
         Assert.Equal(90_000.00m, sellerComm.CommissionAmount);
         Assert.Equal("N/A (Seller)", sellerComm.DealPaymentProgressDisplay);
@@ -343,7 +344,7 @@ public sealed class CommissionIntegrationTests
             new { assignedAgentUserId = agent2.UserId });
         Assert.Equal(HttpStatusCode.OK, reassignResp.StatusCode);
 
-        var refreshedBuyerComm = await agent1Client.GetFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(
+        var refreshedBuyerComm = await agent1Client.GetFromJsonAsync<AgentCommissionResponse>(
             $"{CommissionsBasePath}/{buyerComm.AgentCommissionId}", JsonOptions);
         Assert.Equal(agent1.UserId, refreshedBuyerComm!.CreditedAgentUserId);
         Assert.Equal(3.125m, refreshedBuyerComm.AppliedRatePercent);
@@ -370,7 +371,7 @@ public sealed class CommissionIntegrationTests
                 payoutReference = "TRF-2026-001"
             });
         Assert.Equal(HttpStatusCode.OK, paidResp.StatusCode);
-        var paidDto = await paidResp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var paidDto = await paidResp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(AgentCommissionStatuses.Paid, paidDto!.Status);
 
         Assert.Equal(
@@ -441,17 +442,17 @@ public sealed class CommissionIntegrationTests
             activateImmediately = true
         });
         Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
-        var rule = await createResp.Content.ReadFromJsonAsync<CommissionEndpoints.CommissionRuleResponse>(JsonOptions);
+        var rule = await createResp.Content.ReadFromJsonAsync<CommissionRuleResponse>(JsonOptions);
         Assert.NotNull(rule);
 
         // GET /commission-rules/active returns correct rule for both Admin and Agent
-        var adminActive = await adminClient.GetFromJsonAsync<CommissionEndpoints.ActiveCommissionRuleResponse>(
+        var adminActive = await adminClient.GetFromJsonAsync<ActiveCommissionRuleResponse>(
             $"{CommissionRulesBasePath}/active", JsonOptions);
         Assert.True(adminActive!.HasActiveRule);
         Assert.Equal(rule!.CommissionRuleId, adminActive.ActiveRule!.CommissionRuleId);
         Assert.Equal(2.75m, adminActive.ActiveRule.RatePercent);
 
-        var agentActive = await agentClient.GetFromJsonAsync<CommissionEndpoints.ActiveCommissionRuleResponse>(
+        var agentActive = await agentClient.GetFromJsonAsync<ActiveCommissionRuleResponse>(
             $"{CommissionRulesBasePath}/active", JsonOptions);
         Assert.True(agentActive!.HasActiveRule);
         Assert.Equal(rule.CommissionRuleId, agentActive.ActiveRule!.CommissionRuleId);
@@ -466,7 +467,7 @@ public sealed class CommissionIntegrationTests
             ratePercent = 3.00m
         });
         Assert.Equal(HttpStatusCode.OK, unrefEditResp.StatusCode);
-        var unrefUpdated = await unrefEditResp.Content.ReadFromJsonAsync<CommissionEndpoints.CommissionRuleResponse>(JsonOptions);
+        var unrefUpdated = await unrefEditResp.Content.ReadFromJsonAsync<CommissionRuleResponse>(JsonOptions);
         Assert.Equal(3.00m, unrefUpdated!.RatePercent);
         Assert.False(unrefUpdated.IsReferencedByCommissions);
 
@@ -479,7 +480,7 @@ public sealed class CommissionIntegrationTests
             expectedRatePercent = 3.00m
         });
         Assert.Equal(HttpStatusCode.Created, createCommResp.StatusCode);
-        var createdComm = await createCommResp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var createdComm = await createCommResp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(3.00m, createdComm!.AppliedRatePercent);
 
         // Once referenced, RatePercent change is rejected (409)
@@ -498,7 +499,7 @@ public sealed class CommissionIntegrationTests
             description = "Updated description only"
         });
         Assert.Equal(HttpStatusCode.OK, metadataOnlyResp.StatusCode);
-        var metadataUpdated = await metadataOnlyResp.Content.ReadFromJsonAsync<CommissionEndpoints.CommissionRuleResponse>(JsonOptions);
+        var metadataUpdated = await metadataOnlyResp.Content.ReadFromJsonAsync<CommissionRuleResponse>(JsonOptions);
         Assert.Equal("Referenced Rule Renamed", metadataUpdated!.Name);
         Assert.Equal("Updated description only", metadataUpdated.Description);
         Assert.Equal(3.00m, metadataUpdated.RatePercent);
@@ -506,7 +507,7 @@ public sealed class CommissionIntegrationTests
         Assert.Equal(1, metadataUpdated.ReferencedCommissionCount);
 
         // GET /commission-rules/active reflects updated Name and preserved 3.00%
-        var activeAfter = await adminClient.GetFromJsonAsync<CommissionEndpoints.ActiveCommissionRuleResponse>(
+        var activeAfter = await adminClient.GetFromJsonAsync<ActiveCommissionRuleResponse>(
             $"{CommissionRulesBasePath}/active", JsonOptions);
         Assert.True(activeAfter!.HasActiveRule);
         Assert.Equal("Referenced Rule Renamed", activeAfter.ActiveRule!.Name);
@@ -537,7 +538,7 @@ public sealed class CommissionIntegrationTests
             salesOpportunityId = deal.Opportunity.SalesOpportunityId
         });
         Assert.Equal(HttpStatusCode.Created, c1Resp.StatusCode);
-        var c1 = await c1Resp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var c1 = await c1Resp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
 
         // Blank / empty cancellation reason returns 400
         Assert.Equal(
@@ -553,7 +554,7 @@ public sealed class CommissionIntegrationTests
             reason = "Cancelled during Pending review"
         });
         Assert.Equal(HttpStatusCode.OK, cancel1Resp.StatusCode);
-        var cancel1 = await cancel1Resp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var cancel1 = await cancel1Resp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(AgentCommissionStatuses.Cancelled, cancel1!.Status);
         Assert.Null(cancel1.ApprovedAt);
         Assert.NotNull(cancel1.CancelledAt);
@@ -574,7 +575,7 @@ public sealed class CommissionIntegrationTests
             salesOpportunityId = deal.Opportunity.SalesOpportunityId
         });
         Assert.Equal(HttpStatusCode.Created, c2Resp.StatusCode);
-        var c2 = await c2Resp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var c2 = await c2Resp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
 
         Assert.Equal(HttpStatusCode.OK, (await adminClient.PatchAsync($"{CommissionsBasePath}/{c2!.AgentCommissionId}/approve", null)).StatusCode);
 
@@ -583,7 +584,7 @@ public sealed class CommissionIntegrationTests
             reason = "Deal rescinded after approval"
         });
         Assert.Equal(HttpStatusCode.OK, cancel2Resp.StatusCode);
-        var cancel2 = await cancel2Resp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var cancel2 = await cancel2Resp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(AgentCommissionStatuses.Cancelled, cancel2!.Status);
         Assert.NotNull(cancel2.ApprovedAt);
         Assert.NotNull(cancel2.CancelledAt);
@@ -629,7 +630,7 @@ public sealed class CommissionIntegrationTests
             salesOpportunityId = deal.Opportunity.SalesOpportunityId
         });
         Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
-        var created = await createResp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var created = await createResp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(DealPaymentProgressStatuses.Unpaid, created!.DealPaymentProgressStatus);
         Assert.Equal("Unpaid", created.DealPaymentProgressDisplay);
         Assert.Equal(0m, created.DealTotalCompletedAmount);
@@ -650,7 +651,7 @@ public sealed class CommissionIntegrationTests
         });
         Assert.Equal(HttpStatusCode.Created, pay1Resp.StatusCode);
 
-        var afterPartial = await adminClient.GetFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(
+        var afterPartial = await adminClient.GetFromJsonAsync<AgentCommissionResponse>(
             $"{CommissionsBasePath}/{created.AgentCommissionId}", JsonOptions);
         Assert.Equal(DealPaymentProgressStatuses.PartiallyPaid, afterPartial!.DealPaymentProgressStatus);
         Assert.Equal("Partially Paid", afterPartial.DealPaymentProgressDisplay);
@@ -672,7 +673,7 @@ public sealed class CommissionIntegrationTests
         });
         Assert.Equal(HttpStatusCode.Created, pay2Resp.StatusCode);
 
-        var afterFull = await adminClient.GetFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(
+        var afterFull = await adminClient.GetFromJsonAsync<AgentCommissionResponse>(
             $"{CommissionsBasePath}/{created.AgentCommissionId}", JsonOptions);
         Assert.Equal(DealPaymentProgressStatuses.PaidInFull, afterFull!.DealPaymentProgressStatus);
         Assert.Equal("Paid in Full", afterFull.DealPaymentProgressDisplay);
@@ -703,7 +704,7 @@ public sealed class CommissionIntegrationTests
         var deal1 = await SeedWonDealAsync("PAYDT1", agentA.UserId, LeadTypes.Buyer, convertLead: false, offerAmount: 1_000_000m, closedAtUtc: closedTwoDaysAgoUtc);
         var c1Resp = await adminClient.PostAsJsonAsync(CommissionsBasePath, new { salesOpportunityId = deal1.Opportunity.SalesOpportunityId });
         Assert.Equal(HttpStatusCode.Created, c1Resp.StatusCode);
-        var c1 = await c1Resp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var c1 = await c1Resp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(expectedEarnedDate, c1!.EarnedDate);
         Assert.Equal(HttpStatusCode.OK, (await adminClient.PatchAsync($"{CommissionsBasePath}/{c1.AgentCommissionId}/approve", null)).StatusCode);
 
@@ -732,7 +733,7 @@ public sealed class CommissionIntegrationTests
         });
         var utcAfter = DateOnly.FromDateTime(DateTime.UtcNow);
         Assert.Equal(HttpStatusCode.OK, defaultDateResp.StatusCode);
-        var paid1 = await defaultDateResp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var paid1 = await defaultDateResp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(AgentCommissionStatuses.Paid, paid1!.Status);
         Assert.NotNull(paid1.PayoutDate);
         Assert.InRange(paid1.PayoutDate!.Value, utcBefore, utcAfter);
@@ -741,7 +742,7 @@ public sealed class CommissionIntegrationTests
         var deal2 = await SeedWonDealAsync("PAYDT2", agentA.UserId, LeadTypes.Seller, convertLead: false, offerAmount: 800_000m, closedAtUtc: closedTwoDaysAgoUtc);
         var c2Resp = await adminClient.PostAsJsonAsync(CommissionsBasePath, new { salesOpportunityId = deal2.Opportunity.SalesOpportunityId });
         Assert.Equal(HttpStatusCode.Created, c2Resp.StatusCode);
-        var c2 = await c2Resp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var c2 = await c2Resp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(HttpStatusCode.OK, (await adminClient.PatchAsync($"{CommissionsBasePath}/{c2!.AgentCommissionId}/approve", null)).StatusCode);
 
         var exactEarnedResp = await adminClient.PatchAsJsonAsync($"{CommissionsBasePath}/{c2.AgentCommissionId}/mark-paid", new
@@ -750,7 +751,7 @@ public sealed class CommissionIntegrationTests
             payoutMethod = CommissionPayoutMethods.Cash
         });
         Assert.Equal(HttpStatusCode.OK, exactEarnedResp.StatusCode);
-        var paid2 = await exactEarnedResp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var paid2 = await exactEarnedResp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.Equal(expectedEarnedDate, paid2!.PayoutDate);
     }
 }

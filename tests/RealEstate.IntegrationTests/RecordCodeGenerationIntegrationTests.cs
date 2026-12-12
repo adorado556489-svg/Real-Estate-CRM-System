@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
@@ -124,7 +125,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             assignedAgentUserId = agentA.UserId
         });
         Assert.Equal(HttpStatusCode.Created, propCreate1.StatusCode);
-        var prop1 = await propCreate1.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var prop1 = await propCreate1.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(prop1);
         Assert.NotEqual("HACK-9999", prop1!.PropertyCode);
         Assert.True(RecordCodeFormatter.TryParseSequence(prop1.PropertyCode, RecordCodePrefixes.Property, 2026, out int propSeq1));
@@ -142,7 +143,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             assignedAgentUserId = agentA.UserId
         });
         Assert.Equal(HttpStatusCode.Created, propCreate2.StatusCode);
-        var prop2 = await propCreate2.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var prop2 = await propCreate2.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.Equal(RecordCodeFormatter.Format(RecordCodePrefixes.Property, 2026, propSeq1 + 1), prop2!.PropertyCode);
 
         // Submit, approve, and publish prop2 so downstream modules (Inquiries, Viewings, Opportunities, Offers) can link it.
@@ -163,7 +164,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             assignedAgentUserId = agentA.UserId
         });
         Assert.Equal(HttpStatusCode.OK, propUpdate.StatusCode);
-        var updatedProp2 = await propUpdate.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var updatedProp2 = await propUpdate.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.Equal(prop2.PropertyCode, updatedProp2!.PropertyCode);
         Assert.Equal(HttpStatusCode.OK, (await adminAClient.PatchAsync($"{baseA}/properties/{prop2.PropertyId}/submit-for-review", null)).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await adminAClient.PatchAsJsonAsync($"{baseA}/properties/{prop2.PropertyId}/approve", new { reviewNotes = "OK" })).StatusCode);
@@ -186,7 +187,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             assignedAgentUserId = agentB.UserId
         });
         Assert.Equal(HttpStatusCode.Created, propBResp.StatusCode);
-        var propB = await propBResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var propB = await propBResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.TryParseSequence(propB!.PropertyCode, RecordCodePrefixes.Property, 2026, out int propBSeq));
         Assert.Equal(1, propBSeq);
 
@@ -201,7 +202,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             status = LeadStatuses.Qualified
         });
         Assert.Equal(HttpStatusCode.Created, buyerLeadResp.StatusCode);
-        var buyerLead = await buyerLeadResp.Content.ReadFromJsonAsync<LeadEndpoints.LeadResponse>(JsonOptions);
+        var buyerLead = await buyerLeadResp.Content.ReadFromJsonAsync<LeadResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.TryParseSequence(buyerLead!.LeadCode, RecordCodePrefixes.Lead, 2026, out int leadSeq1));
 
         // Update Lead immutability check
@@ -216,7 +217,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             notes = "Updated notes"
         });
         Assert.Equal(HttpStatusCode.OK, leadPut.StatusCode);
-        var updatedBuyerLead = await leadPut.Content.ReadFromJsonAsync<LeadEndpoints.LeadResponse>(JsonOptions);
+        var updatedBuyerLead = await leadPut.Content.ReadFromJsonAsync<LeadResponse>(JsonOptions);
         Assert.Equal(buyerLead.LeadCode, updatedBuyerLead!.LeadCode);
 
         var sellerLeadResp = await agentAClient.PostAsJsonAsync($"{baseA}/leads", new
@@ -228,7 +229,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             status = LeadStatuses.Qualified
         });
         Assert.Equal(HttpStatusCode.Created, sellerLeadResp.StatusCode);
-        var sellerLead = await sellerLeadResp.Content.ReadFromJsonAsync<LeadEndpoints.LeadResponse>(JsonOptions);
+        var sellerLead = await sellerLeadResp.Content.ReadFromJsonAsync<LeadResponse>(JsonOptions);
         Assert.Equal(RecordCodeFormatter.Format(RecordCodePrefixes.Lead, 2026, leadSeq1 + 1), sellerLead!.LeadCode);
 
         // 6. Buyer Inquiry + deletion non-reuse check (INQ-2026-NNNNNN)
@@ -243,7 +244,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             inquiryDate = utcNow.AddMinutes(-10)
         });
         Assert.Equal(HttpStatusCode.Created, inqCreate1.StatusCode);
-        var inq1 = await inqCreate1.Content.ReadFromJsonAsync<BuyerInquiryEndpoints.BuyerInquiryResponse>(JsonOptions);
+        var inq1 = await inqCreate1.Content.ReadFromJsonAsync<BuyerInquiryResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.TryParseSequence(inq1!.InquiryCode, RecordCodePrefixes.BuyerInquiry, 2026, out int inqSeq1));
 
         Assert.Equal(HttpStatusCode.NoContent, (await agentAClient.DeleteAsync($"{baseA}/leads/{buyerLead.LeadId}/inquiries/{inq1.BuyerInquiryId}")).StatusCode);
@@ -256,7 +257,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             inquiryDate = utcNow.AddMinutes(-5)
         });
         Assert.Equal(HttpStatusCode.Created, inqCreate2.StatusCode);
-        var inq2 = await inqCreate2.Content.ReadFromJsonAsync<BuyerInquiryEndpoints.BuyerInquiryResponse>(JsonOptions);
+        var inq2 = await inqCreate2.Content.ReadFromJsonAsync<BuyerInquiryResponse>(JsonOptions);
         Assert.Equal(RecordCodeFormatter.Format(RecordCodePrefixes.BuyerInquiry, 2026, inqSeq1 + 1), inq2!.InquiryCode);
 
         // 7. Property Submission (SUB-2026-NNNNNN)
@@ -269,7 +270,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             submittedAt = utcNow.AddMinutes(-5)
         });
         Assert.Equal(HttpStatusCode.Created, subCreate.StatusCode);
-        var sub = await subCreate.Content.ReadFromJsonAsync<PropertySubmissionEndpoints.PropertySubmissionResponse>(JsonOptions);
+        var sub = await subCreate.Content.ReadFromJsonAsync<PropertySubmissionResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.IsFormattedCode(sub!.SubmissionCode, RecordCodePrefixes.PropertySubmission));
 
         // 8. Viewing Appointment (VIEW-2026-NNNNNN)
@@ -283,7 +284,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             notes = "Initial tour"
         });
         Assert.Equal(HttpStatusCode.Created, viewCreate.StatusCode);
-        var view = await viewCreate.Content.ReadFromJsonAsync<ViewingAppointmentEndpoints.ViewingAppointmentResponse>(JsonOptions);
+        var view = await viewCreate.Content.ReadFromJsonAsync<ViewingAppointmentResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.IsFormattedCode(view!.AppointmentCode, RecordCodePrefixes.ViewingAppointment));
 
         // 9. Sales Opportunity + Offer + Accept + Lead Convert + Payment + CommissionRule + Commission
@@ -296,7 +297,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             estimatedValue = 5_200_000m
         });
         Assert.Equal(HttpStatusCode.Created, oppCreate.StatusCode);
-        var opp = await oppCreate.Content.ReadFromJsonAsync<SalesOpportunityEndpoints.SalesOpportunityResponse>(JsonOptions);
+        var opp = await oppCreate.Content.ReadFromJsonAsync<SalesOpportunityResponse>(JsonOptions);
         Assert.NotEqual("HACK-SALE-999", opp!.OpportunityCode);
         Assert.True(RecordCodeFormatter.IsFormattedCode(opp.OpportunityCode, RecordCodePrefixes.SalesOpportunity));
 
@@ -307,7 +308,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             estimatedValue = 5_200_000m
         });
         Assert.Equal(HttpStatusCode.OK, oppPut.StatusCode);
-        var updatedOpp = await oppPut.Content.ReadFromJsonAsync<SalesOpportunityEndpoints.SalesOpportunityResponse>(JsonOptions);
+        var updatedOpp = await oppPut.Content.ReadFromJsonAsync<SalesOpportunityResponse>(JsonOptions);
         Assert.Equal(opp.OpportunityCode, updatedOpp!.OpportunityCode);
 
         var offerCreate = await agentAClient.PostAsJsonAsync($"{baseA}/sales-opportunities/{opp.SalesOpportunityId}/offers", new
@@ -318,7 +319,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             proposedClosingDate = todayUtc.AddDays(30).ToString("yyyy-MM-dd")
         });
         Assert.Equal(HttpStatusCode.Created, offerCreate.StatusCode);
-        var offer = await offerCreate.Content.ReadFromJsonAsync<OfferEndpoints.OfferResponse>(JsonOptions);
+        var offer = await offerCreate.Content.ReadFromJsonAsync<OfferResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.IsFormattedCode(offer!.OfferCode, RecordCodePrefixes.Offer));
 
         Assert.Equal(HttpStatusCode.OK, (await agentAClient.PatchAsync($"{baseA}/sales-opportunities/{opp.SalesOpportunityId}/offers/{offer.OfferId}/submit", null)).StatusCode);
@@ -326,7 +327,7 @@ public sealed class RecordCodeGenerationIntegrationTests
 
         var convertResp = await agentAClient.PostAsync($"{baseA}/leads/{buyerLead.LeadId}/convert", content: null);
         Assert.Equal(HttpStatusCode.Created, convertResp.StatusCode);
-        var customer = await convertResp.Content.ReadFromJsonAsync<CustomerEndpoints.CustomerResponse>(JsonOptions);
+        var customer = await convertResp.Content.ReadFromJsonAsync<CustomerResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.IsFormattedCode(customer!.CustomerCode, RecordCodePrefixes.Customer));
 
         var payResp = await agentAClient.PostAsJsonAsync($"{baseA}/payments", new
@@ -340,7 +341,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             paymentMethod = CustomerPaymentMethods.BankTransfer
         });
         Assert.Equal(HttpStatusCode.Created, payResp.StatusCode);
-        var payment = await payResp.Content.ReadFromJsonAsync<CustomerPaymentEndpoints.CustomerPaymentResponse>(JsonOptions);
+        var payment = await payResp.Content.ReadFromJsonAsync<CustomerPaymentResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.IsFormattedCode(payment!.PaymentCode, RecordCodePrefixes.Payment));
 
         var ruleResp = await adminAClient.PostAsJsonAsync($"{baseA}/commission-rules", new
@@ -350,7 +351,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             activateImmediately = true
         });
         Assert.Equal(HttpStatusCode.Created, ruleResp.StatusCode);
-        var rule = await ruleResp.Content.ReadFromJsonAsync<CommissionEndpoints.CommissionRuleResponse>(JsonOptions);
+        var rule = await ruleResp.Content.ReadFromJsonAsync<CommissionRuleResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.IsFormattedCode(rule!.RuleCode, RecordCodePrefixes.CommissionRule));
 
         var commResp = await adminAClient.PostAsJsonAsync($"{baseA}/commissions", new
@@ -358,11 +359,11 @@ public sealed class RecordCodeGenerationIntegrationTests
             salesOpportunityId = opp.SalesOpportunityId
         });
         Assert.Equal(HttpStatusCode.Created, commResp.StatusCode);
-        var commission = await commResp.Content.ReadFromJsonAsync<CommissionEndpoints.AgentCommissionResponse>(JsonOptions);
+        var commission = await commResp.Content.ReadFromJsonAsync<AgentCommissionResponse>(JsonOptions);
         Assert.True(RecordCodeFormatter.IsFormattedCode(commission!.CommissionCode, RecordCodePrefixes.Commission));
 
         // 10. Audit log integration: generated OfferCode is recorded in AuditLogs without creating extra code-only audit rows.
-        var auditResp = await adminAClient.GetFromJsonAsync<AuditLogEndpoints.PaginatedAuditLogsResponse>(
+        var auditResp = await adminAClient.GetFromJsonAsync<PaginatedAuditLogsResponse>(
             $"{baseA}/audit-logs?entityType={AuditEntityTypes.Offer}&entityId={offer.OfferId}&action={AuditActions.OfferCreated}",
             JsonOptions);
         var offerAudit = Assert.Single(auditResp!.Items);
@@ -379,7 +380,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             price = 3_000_000m
         });
         Assert.Equal(HttpStatusCode.Created, propDec31Resp.StatusCode);
-        var propDec31 = await propDec31Resp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var propDec31 = await propDec31Resp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.StartsWith("PROP-2026-", propDec31!.PropertyCode, StringComparison.Ordinal);
 
         fakeClock.SetUtcNow(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero));
@@ -391,7 +392,7 @@ public sealed class RecordCodeGenerationIntegrationTests
             price = 3_100_000m
         });
         Assert.Equal(HttpStatusCode.Created, propJan1Resp.StatusCode);
-        var propJan1 = await propJan1Resp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var propJan1 = await propJan1Resp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.Equal("PROP-2027-000001", propJan1!.PropertyCode);
 
         // 12. Concurrency Safety Test: simultaneous creations allocate unique sequential codes with zero duplicates or failures.
@@ -411,7 +412,7 @@ public sealed class RecordCodeGenerationIntegrationTests
         foreach (var resp in concurrentResponses)
         {
             Assert.Equal(HttpStatusCode.Created, resp.StatusCode);
-            var created = await resp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+            var created = await resp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
             Assert.NotNull(created);
             allocatedCodes.Add(created!.PropertyCode);
         }

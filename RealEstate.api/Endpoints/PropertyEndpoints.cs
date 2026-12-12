@@ -1,10 +1,9 @@
-using System.Data;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -15,85 +14,8 @@ namespace RealEstate.api.Endpoints;
 
 public static class PropertyEndpoints
 {
-    private const int MaxSerializableRetries = 3;
-    private const int SqlDeadlockErrorNumber = 1205;
-    // Client-editable fields for creating a property record (always starts as Draft).
-    // Server-controlled fields (PropertyId, ListingStatus, IsActive, CreatedAt, UpdatedAt,
-    // SubmittedForReviewAt, ReviewedByUserId, ReviewedAt, ReviewNotes, RejectionReason, PublishedAt) are excluded.
-    public sealed class CreatePropertyRequest
-    {
-        public string? PropertyCode { get; set; }
-
-        public string? PropertyName { get; set; }
-
-        public string? PropertyType { get; set; }
-
-        public string? Address { get; set; }
-
-        public decimal? Price { get; set; }
-
-        public string? Description { get; set; }
-
-        public string? AssignedAgentUserId { get; set; }
-    }
-
-    // Client-editable fields for updating a property record.
-    // Workflow state, IsActive, CreatedAt, review metadata, and publication metadata are server-controlled.
-    public sealed class UpdatePropertyRequest
-    {
-        public string? PropertyCode { get; set; }
-
-        public string? PropertyName { get; set; }
-
-        public string? PropertyType { get; set; }
-
-        public string? Address { get; set; }
-
-        public decimal? Price { get; set; }
-
-        public string? Description { get; set; }
-
-        public string? AssignedAgentUserId { get; set; }
-    }
-
-    public sealed class ApprovePropertyRequest
-    {
-        public string? ReviewedByUserId { get; set; }
-
-        public string? ReviewNotes { get; set; }
-    }
-
-    public sealed class RejectPropertyRequest
-    {
-        public string? ReviewedByUserId { get; set; }
-
-        public string? RejectionReason { get; set; }
-
-        public string? ReviewNotes { get; set; }
-    }
-
-    public sealed class PropertyResponse
-    {
-        public required int PropertyId { get; init; }
-        public required string PropertyCode { get; init; }
-        public required string PropertyName { get; init; }
-        public required string PropertyType { get; init; }
-        public required string Address { get; init; }
-        public required decimal Price { get; init; }
-        public string? Description { get; init; }
-        public string? AssignedAgentUserId { get; init; }
-        public required string ListingStatus { get; init; }
-        public DateTime? SubmittedForReviewAt { get; init; }
-        public string? ReviewedByUserId { get; init; }
-        public DateTime? ReviewedAt { get; init; }
-        public string? ReviewNotes { get; init; }
-        public string? RejectionReason { get; init; }
-        public DateTime? PublishedAt { get; init; }
-        public required bool IsActive { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? UpdatedAt { get; init; }
-    }
-
+    internal static readonly SerializableTransactionOptions SerializableTransactionConfig =
+        SerializableTransactionOptions.ForEntity("property");
     private sealed class ValidatedPropertyInput
     {
         public required string PropertyName { get; init; }
@@ -102,6 +24,8 @@ public static class PropertyEndpoints
         public required decimal Price { get; init; }
         public string? Description { get; init; }
         public string? AssignedAgentUserId { get; init; }
+        public int? SellerLeadId { get; init; }
+        public required bool RequiresRepresentativeAuthorization { get; init; }
     }
 
     public static IEndpointRouteBuilder MapPropertyEndpoints(this IEndpointRouteBuilder app)
@@ -147,7 +71,9 @@ public static class PropertyEndpoints
                 request.Address,
                 request.Price,
                 request.Description,
-                request.AssignedAgentUserId);
+                request.AssignedAgentUserId,
+                request.SellerLeadId,
+                request.RequiresRepresentativeAuthorization);
 
             if (errors.Count > 0)
             {
@@ -178,10 +104,24 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
+                    if (input.SellerLeadId.HasValue)
+                    {
+                        var sellerValidationError = await ValidateSellerLeadAssociationAsync(
+                            db,
+                            input.SellerLeadId.Value,
+                            ct);
+
+                        if (sellerValidationError is not null)
+                        {
+                            await transaction.RollbackAsync(ct);
+                            return sellerValidationError;
+                        }
+                    }
+
                     var propertyCode = await recordCodeGenerator.GenerateNextCodeAsync(
                         db,
                         currentUser.CompanyId!.Value,
@@ -197,6 +137,8 @@ public static class PropertyEndpoints
                         Price = input.Price,
                         Description = input.Description,
                         AssignedAgentUserId = input.AssignedAgentUserId,
+                        SellerLeadId = input.SellerLeadId,
+                        RequiresRepresentativeAuthorization = input.RequiresRepresentativeAuthorization,
                         ListingStatus = PropertyListingStatuses.Draft,
                         IsActive = true,
                         CreatedAt = DateTime.UtcNow
@@ -237,6 +179,8 @@ public static class PropertyEndpoints
                                 ["Price"] = property.Price,
                                 ["Description"] = property.Description,
                                 ["AssignedAgentUserId"] = property.AssignedAgentUserId,
+                                ["SellerLeadId"] = property.SellerLeadId,
+                                ["RequiresRepresentativeAuthorization"] = property.RequiresRepresentativeAuthorization,
                                 ["ListingStatus"] = property.ListingStatus,
                             }),
                         ct);
@@ -250,6 +194,7 @@ public static class PropertyEndpoints
 
                     return Results.Created(location, response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -443,7 +388,9 @@ public static class PropertyEndpoints
                 request.Address,
                 request.Price,
                 request.Description,
-                request.AssignedAgentUserId);
+                request.AssignedAgentUserId,
+                request.SellerLeadId,
+                request.RequiresRepresentativeAuthorization);
 
             if (errors.Count > 0)
             {
@@ -474,7 +421,7 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -537,6 +484,36 @@ public static class PropertyEndpoints
                         }
                     }
 
+                    if (input.SellerLeadId.HasValue)
+                    {
+                        var sellerValidationError = await ValidateSellerLeadAssociationAsync(
+                            db,
+                            input.SellerLeadId.Value,
+                            ct);
+
+                        if (sellerValidationError is not null)
+                        {
+                            await transaction.RollbackAsync(ct);
+                            return sellerValidationError;
+                        }
+                    }
+
+                    if (property.SellerLeadId.HasValue && input.SellerLeadId != property.SellerLeadId)
+                    {
+                        bool hasPropertyScopedDocs = await db.CustomerDocuments
+                            .AsNoTracking()
+                            .AnyAsync(d => d.PropertyId == propertyId, ct);
+
+                        if (hasPropertyScopedDocs)
+                        {
+                            await transaction.RollbackAsync(ct);
+                            return Results.Conflict(new
+                            {
+                                message = $"Cannot change or remove SellerLeadId on property {propertyId} because property-specific Seller documents are already attached to it."
+                            });
+                        }
+                    }
+
                     var oldSnapshot = new Dictionary<string, object?>
                     {
                         ["PropertyCode"] = property.PropertyCode,
@@ -546,6 +523,8 @@ public static class PropertyEndpoints
                         ["Price"] = property.Price,
                         ["Description"] = property.Description,
                         ["AssignedAgentUserId"] = property.AssignedAgentUserId,
+                        ["SellerLeadId"] = property.SellerLeadId,
+                        ["RequiresRepresentativeAuthorization"] = property.RequiresRepresentativeAuthorization,
                         ["ListingStatus"] = property.ListingStatus,
                     };
 
@@ -556,6 +535,8 @@ public static class PropertyEndpoints
                     property.Price = input.Price;
                     property.Description = input.Description;
                     property.AssignedAgentUserId = input.AssignedAgentUserId;
+                    property.SellerLeadId = input.SellerLeadId;
+                    property.RequiresRepresentativeAuthorization = input.RequiresRepresentativeAuthorization;
 
                     // Editing an Approved or Unpublished listing resets it to Draft and clears prior approval/publication metadata.
                     // Draft remains Draft; Rejected remains Rejected until resubmission.
@@ -597,6 +578,8 @@ public static class PropertyEndpoints
                         ["Price"] = property.Price,
                         ["Description"] = property.Description,
                         ["AssignedAgentUserId"] = property.AssignedAgentUserId,
+                        ["SellerLeadId"] = property.SellerLeadId,
+                        ["RequiresRepresentativeAuthorization"] = property.RequiresRepresentativeAuthorization,
                         ["ListingStatus"] = property.ListingStatus,
                     };
 
@@ -619,6 +602,7 @@ public static class PropertyEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -656,7 +640,7 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -727,6 +711,7 @@ public static class PropertyEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -798,7 +783,7 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -830,6 +815,13 @@ public static class PropertyEndpoints
                         {
                             message = $"Cannot approve property with ID {propertyId} from status '{property.ListingStatus}'. Property must be in '{PropertyListingStatuses.PendingReview}' status."
                         });
+                    }
+
+                    var sellerDocGateError = await ValidateSellerPropertyVerificationGateAsync(db, property, ct);
+                    if (sellerDocGateError is not null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return sellerDocGateError;
                     }
 
                     var oldStatus = property.ListingStatus;
@@ -865,6 +857,7 @@ public static class PropertyEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -951,7 +944,7 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1019,6 +1012,7 @@ public static class PropertyEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -1056,7 +1050,7 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1094,6 +1088,13 @@ public static class PropertyEndpoints
                         });
                     }
 
+                    var sellerDocGateError = await ValidateSellerPropertyVerificationGateAsync(db, property, ct);
+                    if (sellerDocGateError is not null)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return sellerDocGateError;
+                    }
+
                     var oldStatus = property.ListingStatus;
                     var now = DateTime.UtcNow;
                     property.ListingStatus = PropertyListingStatuses.Published;
@@ -1120,6 +1121,7 @@ public static class PropertyEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -1157,7 +1159,7 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1228,6 +1230,7 @@ public static class PropertyEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -1265,7 +1268,7 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1340,6 +1343,7 @@ public static class PropertyEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -1385,7 +1389,7 @@ public static class PropertyEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1420,6 +1424,7 @@ public static class PropertyEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -1546,72 +1551,6 @@ public static class PropertyEndpoints
 
         return null;
     }
-
-    private static async Task<IResult> ExecuteSerializableAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            try
-            {
-                await using var transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "Concurrency conflict: another concurrent update modified the property or related records. Please retry."
-                    });
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Concurrency conflict: the property was modified concurrently."
-                });
-            }
-            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Unable to save the property update due to a database constraint conflict."
-                });
-            }
-        }
-
-        return Results.Conflict(new
-        {
-            message = "Concurrency conflict: unable to complete the property update due to concurrent modifications."
-        });
-    }
-
-    private static bool IsTransientSerializationDeadlock(Exception ex) =>
-        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
-        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
-
-    private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
 
     // Verifies that AssignedAgentUserId exists in MasterCRM, belongs to companyId,
     // is active, is not currently locked out, and holds the Agent role.
@@ -1821,7 +1760,9 @@ public static class PropertyEndpoints
         string? rawAddress,
         decimal? rawPrice,
         string? rawDescription,
-        string? rawAssignedAgentUserId)
+        string? rawAssignedAgentUserId,
+        int? rawSellerLeadId,
+        bool? rawRequiresRepresentativeAuthorization)
     {
         var errors = new Dictionary<string, string>();
 
@@ -1885,6 +1826,11 @@ public static class PropertyEndpoints
             errors["AssignedAgentUserId"] = "AssignedAgentUserId cannot exceed 450 characters.";
         }
 
+        if (rawSellerLeadId.HasValue && rawSellerLeadId.Value <= 0)
+        {
+            errors["SellerLeadId"] = "SellerLeadId must be a positive integer.";
+        }
+
         if (errors.Count > 0)
         {
             return (null, errors);
@@ -1897,8 +1843,85 @@ public static class PropertyEndpoints
             Address = address,
             Price = rawPrice!.Value,
             Description = description,
-            AssignedAgentUserId = assignedAgentUserId
+            AssignedAgentUserId = assignedAgentUserId,
+            SellerLeadId = rawSellerLeadId,
+            RequiresRepresentativeAuthorization = rawRequiresRepresentativeAuthorization ?? false
         }, errors);
+    }
+
+    private static async Task<IResult?> ValidateSellerLeadAssociationAsync(
+        TenantCRMdbContext db,
+        int sellerLeadId,
+        CancellationToken cancellationToken)
+    {
+        var sellerLead = await db.Leads
+            .AsNoTracking()
+            .Where(l => l.LeadId == sellerLeadId)
+            .Select(l => new { l.LeadId, l.LeadType, l.IsActive })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (sellerLead is null || !sellerLead.IsActive)
+        {
+            return Results.NotFound(new
+            {
+                message = $"Seller Lead with ID {sellerLeadId} does not exist or is inactive."
+            });
+        }
+
+        if (!string.Equals(sellerLead.LeadType, LeadTypes.Seller, StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.BadRequest(new
+            {
+                message = "Validation failed.",
+                errors = new Dictionary<string, string>
+                {
+                    ["SellerLeadId"] = $"Lead {sellerLeadId} has LeadType '{sellerLead.LeadType}'. Only Seller leads can be linked to a property listing."
+                }
+            });
+        }
+
+        return null;
+    }
+
+    private static async Task<IResult?> ValidateSellerPropertyVerificationGateAsync(
+        TenantCRMdbContext db,
+        Property property,
+        CancellationToken cancellationToken)
+    {
+        if (!property.SellerLeadId.HasValue)
+        {
+            return null;
+        }
+
+        var sellerLead = await db.Leads
+            .AsNoTracking()
+            .FirstOrDefaultAsync(l => l.LeadId == property.SellerLeadId.Value, cancellationToken);
+
+        var docs = await db.CustomerDocuments
+            .AsNoTracking()
+            .Where(d =>
+                d.LeadId == property.SellerLeadId.Value &&
+                (d.PropertyId == null || d.PropertyId == property.PropertyId))
+            .ToListAsync(cancellationToken);
+
+        var verification = CustomerDocumentRules.EvaluateSellerPropertyVerificationGate(
+            property.PropertyId,
+            property.SellerLeadId,
+            property.RequiresRepresentativeAuthorization,
+            sellerLead,
+            docs,
+            DateOnly.FromDateTime(DateTime.UtcNow));
+
+        if (verification.IsSatisfied)
+        {
+            return null;
+        }
+
+        return Results.Conflict(new
+        {
+            message = verification.BlockingMessage,
+            missingDocuments = verification.MissingOrUnmetRequirements
+        });
     }
 
     private static string? MatchListingStatus(string? rawStatus)
@@ -1919,7 +1942,7 @@ public static class PropertyEndpoints
         return string.IsNullOrEmpty(trimmed) ? null : trimmed;
     }
 
-    private static bool IsDuplicateKeyError(DbUpdateException ex) =>
+    internal static bool IsDuplicateKeyError(DbUpdateException ex) =>
         ex.InnerException is SqlException { Number: 2601 or 2627 };
 
     private static PropertyResponse ToResponse(Property property) => new()
@@ -1932,6 +1955,8 @@ public static class PropertyEndpoints
         Price = property.Price,
         Description = property.Description,
         AssignedAgentUserId = property.AssignedAgentUserId,
+        SellerLeadId = property.SellerLeadId,
+        RequiresRepresentativeAuthorization = property.RequiresRepresentativeAuthorization,
         ListingStatus = property.ListingStatus,
         SubmittedForReviewAt = property.SubmittedForReviewAt,
         ReviewedByUserId = property.ReviewedByUserId,

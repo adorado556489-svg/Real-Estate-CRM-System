@@ -14,6 +14,7 @@ using RealEstate.api.Seeding;
 using RealEstate.api.Services;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
+using RealEstate.infrastructure.services.documents;
 using RealEstate.infrastructure.services.tenancy;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -56,8 +57,22 @@ builder.Services.AddSingleton<IJwtTokenService, JwtTokenService>();
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddScoped<ITenantDatabaseResolver, TenantDatabaseResolver>();
 builder.Services.AddScoped<ITenantDbContextFactory, TenantDbContextFactory>();
+builder.Services.AddScoped<TenantEndpointHelper>();
+builder.Services.AddScoped<CompanyAgentAccessHelper>();
+builder.Services.AddScoped<SerializableTransactionExecutor>();
+builder.Services.AddScoped<ReportQueryService>();
 builder.Services.AddScoped<IAuditLogRecorder, AuditLogRecorder>();
+builder.Services.AddScoped<IPlatformAuditLogRecorder, PlatformAuditLogRecorder>();
+builder.Services.AddScoped<IPlatformDatabaseConnectionTester, PlatformDatabaseConnectionTester>();
 builder.Services.AddScoped<IRecordCodeGenerator, RecordCodeGenerator>();
+builder.Services.Configure<DocumentStorageOptions>(
+    builder.Configuration.GetSection(DocumentStorageOptions.SectionName));
+builder.Services.AddSingleton<IDocumentSecurityScanner, BasicDocumentSecurityScanner>();
+builder.Services.AddSingleton<IDocumentPayloadProtector, DataProtectionDocumentPayloadProtector>();
+builder.Services.AddSingleton<ITenantDocumentStorageService, LocalTenantDocumentStorageService>();
+builder.Services.AddScoped<IDocumentRetentionService, DocumentRetentionService>();
+builder.Services.AddScoped<ICustomerLoyaltyEvaluationService, CustomerLoyaltyEvaluationService>();
+builder.Services.AddScoped<ICustomerBenefitRedemptionService, CustomerBenefitRedemptionService>();
 builder.Services.AddScoped<RealisticTenantSeederService>();
 builder.Services.AddScoped<RetentionCohortSeederService>();
 
@@ -193,6 +208,14 @@ if (CompanyBootstrapCli.IsBootstrapInvocation(args))
     return;
 }
 
+// Controlled offline SuperAdmin bootstrap ("--bootstrap-superadmin"):
+// Executes before Kestrel starts and exits immediately without binding any HTTP endpoints.
+if (SuperAdminBootstrapCli.IsBootstrapInvocation(args))
+{
+    Environment.ExitCode = await SuperAdminBootstrapCli.RunAsync(args, app.Services);
+    return;
+}
+
 // Controlled offline Development tenant data seeder ("--seed-dev-tenant"):
 // Executes before Kestrel starts and exits immediately without binding any HTTP endpoints.
 if (DevTenantDataSeederCli.IsSeedInvocation(args))
@@ -278,11 +301,15 @@ app.UseAuthorization();
 // Authentication & MasterCRM User Administration Endpoints
 app.MapAuthEndpoints();
 app.MapUserEndpoints();
+app.MapPlatformEndpoints();
 
 // TenantCRM Business Endpoints
 app.MapPropertyEndpoints();
 app.MapLeadEndpoints();
 app.MapCustomerEndpoints();
+app.MapCustomerLoyaltyEndpoints();
+app.MapLoyaltyBenefitsAndPromotionsEndpoints();
+app.MapCustomerDocumentEndpoints();
 app.MapCustomerPaymentEndpoints();
 app.MapBuyerInquiryEndpoints();
 app.MapPropertySubmissionEndpoints();
@@ -498,14 +525,7 @@ static async Task ValidateTokenAgainstMasterCrmAsync(TokenValidatedContext conte
             return;
         }
 
-        // 2. Company exists and is active
-        if (!accountState.CompanyExists || !accountState.CompanyIsActive)
-        {
-            context.Fail("Company does not exist or is inactive.");
-            return;
-        }
-
-        // 3. User is not locked out
+        // 2. User is not locked out
         if (accountState.LockoutEnabled &&
             accountState.LockoutEnd.HasValue &&
             accountState.LockoutEnd.Value > DateTimeOffset.UtcNow)
@@ -514,21 +534,39 @@ static async Task ValidateTokenAgainstMasterCrmAsync(TokenValidatedContext conte
             return;
         }
 
-        // 4. Company ID matches the token
-        if (accountState.CompanyId != tokenCompanyId)
+        // 3. Company membership vs platform SuperAdmin isolation checks
+        var isTokenSuperAdmin = string.Equals(tokenRole, AppRoles.SuperAdmin, StringComparison.Ordinal);
+        if (isTokenSuperAdmin)
         {
-            context.Fail("Token company claim does not match current account membership.");
-            return;
+            if (tokenCompanyId.HasValue || accountState.CompanyId.HasValue)
+            {
+                context.Fail("SuperAdmin accounts cannot belong to a company.");
+                return;
+            }
+        }
+        else
+        {
+            if (!accountState.CompanyExists || !accountState.CompanyIsActive)
+            {
+                context.Fail("Company does not exist or is inactive.");
+                return;
+            }
+
+            if (!tokenCompanyId.HasValue || accountState.CompanyId != tokenCompanyId.Value)
+            {
+                context.Fail("Token company claim does not match current account membership.");
+                return;
+            }
         }
 
-        // 5. SecurityStamp matches using constant-time comparison
+        // 4. SecurityStamp matches using constant-time comparison
         if (!ConstantTimeSecurityStampEquals(accountState.SecurityStamp, tokenSecurityStamp))
         {
             context.Fail("Security stamp mismatch.");
             return;
         }
 
-        // 6. Exactly one supported role exists and matches the token role
+        // 5. Exactly one supported role exists and matches the token role
         var roleNames = await (
             from ur in masterDb.UserRoles.AsNoTracking()
             join r in masterDb.Roles.AsNoTracking() on ur.RoleId equals r.Id

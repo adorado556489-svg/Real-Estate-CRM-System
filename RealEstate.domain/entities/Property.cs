@@ -39,6 +39,13 @@ namespace RealEstate.domain.entities
 
         public bool IsActive { get; set; } = true;
 
+        // Optional Seller Lead owner when a property originates from a Seller Lead. Null for standalone company listings.
+        public int? SellerLeadId { get; set; }
+
+        public Lead? SellerLead { get; set; }
+
+        public bool RequiresRepresentativeAuthorization { get; set; }
+
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
         public DateTime? UpdatedAt { get; set; }
@@ -46,6 +53,8 @@ namespace RealEstate.domain.entities
         public ICollection<ViewingAppointment> ViewingAppointments { get; set; } = new List<ViewingAppointment>();
 
         public ICollection<SalesOpportunity> SalesOpportunities { get; set; } = new List<SalesOpportunity>();
+
+        public ICollection<CustomerDocument> Documents { get; set; } = new List<CustomerDocument>();
     }
 
     public static class PropertyListingStatuses

@@ -252,14 +252,17 @@ internal sealed class HorizontalBarChart : Control
             measuredLabelW = Math.Max(measuredLabelW, TextDraw.Measure(g, item.Label, bodySemibold).Width);
         }
 
-        int maxLeftCol = Math.Max(this.Px(110), (int)(innerWidth * 0.36f));
-        int leftColW = Math.Clamp(rankColW + measuredLabelW + this.Px(12), this.Px(110), maxLeftCol);
+        int maxLeftCol = Math.Max(this.Px(76), (int)(innerWidth * 0.36f));
+        int leftColW = Math.Clamp(rankColW + measuredLabelW + this.Px(12), this.Px(76), maxLeftCol);
         int colGap = this.Px(10);
 
+        int rightColLeft = Math.Max(padX, padX + innerWidth - rightColW);
+        int maxAllowedLeftCol = Math.Max(this.Px(40), rightColLeft - padX - colGap * 2 - this.Px(32));
+        leftColW = Math.Min(leftColW, maxAllowedLeftCol);
+
         int plotLeft = padX + leftColW + colGap;
-        int rightColLeft = padX + innerWidth - rightColW;
-        int plotRight = rightColLeft - colGap;
-        int plotWidth = Math.Max(this.Px(48), plotRight - plotLeft);
+        int plotRight = Math.Max(plotLeft, rightColLeft - colGap);
+        int plotWidth = Math.Max(0, plotRight - plotLeft);
 
         // Draw subtle vertical reference lines behind plot area
         int contentHeight = Math.Min(Height - this.Px(4), NaturalHeight);
@@ -342,26 +345,28 @@ internal sealed class HorizontalBarChart : Control
                 textX += rankColW;
             }
 
-            int labelWidth = Math.Max(this.Px(40), plotLeft - colGap - textX);
+            int labelWidth = Math.Max(0, plotLeft - colGap - textX);
             var labelRect = new Rectangle(textX, rowRect.Y, labelWidth, rowRect.Height);
             TextDraw.Draw(g, item.Label, selected || hovered ? bodySemibold : bodyFont, labelRect, Theme.TextPrimary, TextDraw.LeftMiddle);
 
-            // Track + Bar
-            float trackTop = rowRect.Y + (rowRect.Height - barHeight) / 2f;
-            var trackRect = new RectangleF(plotLeft, trackTop, plotWidth, barHeight);
-            Shapes.FillRounded(g, trackRect, barRadius, Theme.SurfaceSubtle);
-
-            if (item.Value > 0m)
+            if (plotWidth > this.Px(4))
             {
-                float ratio = (float)Math.Clamp((double)(item.Value / maxVal), 0.0, 1.0);
-                float fillWidth = Math.Max(this.PxF(6), trackRect.Width * ratio);
-                Color baseColor = item.AccentColor ?? Theme.BrandBlue;
-                Color fillColor = hovered || selected ? Theme.Blend(baseColor, Theme.BrandNavy, 0.16f) : baseColor;
+                float trackTop = rowRect.Y + (rowRect.Height - barHeight) / 2f;
+                var trackRect = new RectangleF(plotLeft, trackTop, plotWidth, barHeight);
+                Shapes.FillRounded(g, trackRect, barRadius, Theme.SurfaceSubtle);
 
-                var fillRect = new RectangleF(trackRect.X, trackRect.Y, fillWidth, barHeight);
-                using var fillBrush = new SolidBrush(fillColor);
-                using var fillPath = Shapes.RoundedRect(fillRect, barRadius);
-                g.FillPath(fillBrush, fillPath);
+                if (item.Value > 0m)
+                {
+                    float ratio = (float)Math.Clamp((double)(item.Value / maxVal), 0.0, 1.0);
+                    float fillWidth = Math.Min(trackRect.Width, Math.Max(this.PxF(6), trackRect.Width * ratio));
+                    Color baseColor = item.AccentColor ?? Theme.BrandBlue;
+                    Color fillColor = hovered || selected ? Theme.Blend(baseColor, Theme.BrandNavy, 0.16f) : baseColor;
+
+                    var fillRect = new RectangleF(trackRect.X, trackRect.Y, fillWidth, barHeight);
+                    using var fillBrush = new SolidBrush(fillColor);
+                    using var fillPath = Shapes.RoundedRect(fillRect, barRadius);
+                    g.FillPath(fillBrush, fillPath);
+                }
             }
 
             if (hovered)
@@ -435,6 +440,6 @@ internal sealed class HorizontalBarChart : Control
             g.DrawPath(pen, path);
         }
 
-        TextDraw.Draw(g, text, font, bounds, Theme.TextPrimary, TextDraw.CenterMiddle);
+        TextDraw.Draw(g, text, font, bounds, Theme.TextPrimary, TextDraw.CenterMiddleEllipsis);
     }
 }

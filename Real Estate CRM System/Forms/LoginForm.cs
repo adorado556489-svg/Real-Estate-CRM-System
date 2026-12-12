@@ -1,5 +1,5 @@
 using System.Drawing.Drawing2D;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
@@ -39,8 +39,7 @@ public sealed class LoginForm : Form
     private static readonly Color ErrorAccent = ColorTranslator.FromHtml("#DC2626");
     private static readonly Color ErrorText = ColorTranslator.FromHtml("#991B1B");
 
-    private readonly CrmApiClient _api;
-    private readonly UserSession _session;
+    private readonly LoginController _controller;
     private readonly CancellationTokenSource _formCts = new();
     private readonly List<Font> _ownedFonts = [];
 
@@ -79,9 +78,15 @@ public sealed class LoginForm : Form
     private bool _passwordVisible;
 
     public LoginForm(CrmApiClient api, UserSession session)
+        : this(new LoginController(
+            api ?? throw new ArgumentNullException(nameof(api)),
+            session ?? throw new ArgumentNullException(nameof(session))))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
-        _session = session ?? throw new ArgumentNullException(nameof(session));
+    }
+
+    public LoginForm(LoginController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                  ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -221,6 +226,7 @@ public sealed class LoginForm : Form
         _lblError = new Label
         {
             AutoSize = false,
+            UseMnemonic = false,
             ForeColor = ErrorText,
             BackColor = ErrorFill,
             TextAlign = ContentAlignment.MiddleLeft,
@@ -620,56 +626,66 @@ public sealed class LoginForm : Form
         _emailInputBox.SetInvalid(false);
         _passwordInputBox.SetInvalid(false);
 
-        if (!InputValidation.ValidateEmail(_txtEmail.Text, "Email address", required: true, out string? validatedEmail, out string? emailError) ||
-            validatedEmail is null)
+        var validation = _controller.ValidateCredentials(_txtEmail.Text, _txtPassword.Text);
+        if (!validation.IsValid)
         {
-            _emailInputBox.SetInvalid(true);
-            ShowError(emailError ?? "Please enter a valid email address.");
-            _txtEmail.Focus();
-            return;
-        }
+            if (validation.InvalidField == LoginInputField.Email)
+            {
+                _emailInputBox.SetInvalid(true);
+                ShowError(validation.ErrorMessage ?? "Please enter a valid email address.");
+                _txtEmail.Focus();
+            }
+            else
+            {
+                _passwordInputBox.SetInvalid(true);
+                ShowError(validation.ErrorMessage ?? "Please enter your password.");
+                _txtPassword.Focus();
+            }
 
-        string email = validatedEmail;
-        // Do not trim password so intentional leading/trailing characters are preserved.
-        string password = _txtPassword.Text;
-
-        if (!InputValidation.ValidateLoginPassword(password, out string? passwordError))
-        {
-            _passwordInputBox.SetInvalid(true);
-            ShowError(passwordError ?? "Please enter your password.");
-            _txtPassword.Focus();
             return;
         }
 
         SetSubmittingState(true);
         try
         {
-            var response = await _api.LoginAsync(email, password, _formCts.Token);
-            if (string.IsNullOrWhiteSpace(response.AccessToken))
+            var result = await _controller.SignInAsync(_txtEmail.Text, _txtPassword.Text, _formCts.Token);
+            if (IsDisposed || result.WasCanceled)
             {
-                ShowError("The server returned an incomplete authentication response.");
                 return;
             }
 
-            _session.SetFromLogin(response);
-            _txtPassword.Text = string.Empty;
+            if (result.Succeeded)
+            {
+                _txtPassword.Text = string.Empty;
+                DialogResult = DialogResult.OK;
+                Close();
+                return;
+            }
 
-            DialogResult = DialogResult.OK;
-            Close();
-        }
-        catch (OperationCanceledException) when (_formCts.IsCancellationRequested)
-        {
-            // Form is closing; no UI update required.
-        }
-        catch (ApiClientException ex)
-        {
-            ShowError(MapFriendlyLoginError(ex));
-            _txtPassword.SelectAll();
-            _txtPassword.Focus();
-        }
-        catch (Exception)
-        {
-            ShowError("An unexpected error occurred while signing in. Please try again.");
+            if (result.InvalidField == LoginInputField.Email)
+            {
+                _emailInputBox.SetInvalid(true);
+            }
+            else if (result.InvalidField == LoginInputField.Password)
+            {
+                _passwordInputBox.SetInvalid(true);
+            }
+
+            ShowError(result.ErrorMessage ?? "Sign in failed. Please check your credentials and try again.");
+
+            if (result.FocusField == LoginInputField.Email)
+            {
+                _txtEmail.Focus();
+            }
+            else if (result.FocusField == LoginInputField.Password)
+            {
+                if (result.SelectPasswordText)
+                {
+                    _txtPassword.SelectAll();
+                }
+
+                _txtPassword.Focus();
+            }
         }
         finally
         {
@@ -678,39 +694,6 @@ public sealed class LoginForm : Form
                 SetSubmittingState(false);
             }
         }
-    }
-
-    private static string MapFriendlyLoginError(ApiClientException ex)
-    {
-        if (ex.IsUnauthorized)
-        {
-            return string.IsNullOrWhiteSpace(ex.Message)
-                ? "Invalid email or password."
-                : ex.Message;
-        }
-
-        if (ex.IsForbidden)
-        {
-            return string.IsNullOrWhiteSpace(ex.Message)
-                ? "Your account cannot sign in at this time. Contact your administrator."
-                : ex.Message;
-        }
-
-        if (ex.IsRateLimited)
-        {
-            return string.IsNullOrWhiteSpace(ex.Message)
-                ? "Too many login attempts. Please wait a moment and try again."
-                : ex.Message;
-        }
-
-        if (ex.IsNetworkError)
-        {
-            return ex.Message;
-        }
-
-        return string.IsNullOrWhiteSpace(ex.Message)
-            ? "Sign in failed. Please check your credentials and try again."
-            : ex.Message;
     }
 
     private int MeasureWrappedHeight(string text, Font font, int width, int minimumHeight)

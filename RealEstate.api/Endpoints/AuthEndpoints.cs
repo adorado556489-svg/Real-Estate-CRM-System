@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.infrastructure.data;
 using RealEstate.infrastructure.identity;
 using RealEstate.infrastructure.services.tenancy;
@@ -12,82 +13,6 @@ namespace RealEstate.api.Endpoints;
 public static class AuthEndpoints
 {
     public const string LoginRateLimitPolicyName = "AuthLogin";
-
-    public sealed class LoginRequest
-    {
-        public string? Email { get; set; }
-
-        public string? Password { get; set; }
-    }
-
-    public sealed class ChangePasswordRequest
-    {
-        public string? CurrentPassword { get; set; }
-
-        public string? NewPassword { get; set; }
-    }
-
-    public sealed class AuthenticatedUserDto
-    {
-        public required string Id { get; init; }
-
-        public required string UserName { get; init; }
-
-        public required string Email { get; init; }
-
-        public string? PhoneNumber { get; init; }
-
-        public required string FirstName { get; init; }
-
-        public string? MiddleName { get; init; }
-
-        public required string LastName { get; init; }
-
-        public required string Role { get; init; }
-
-        public required bool IsActive { get; init; }
-    }
-
-    public sealed class AuthenticatedCompanyDto
-    {
-        public required int CompanyId { get; init; }
-
-        public required string CompanyCode { get; init; }
-
-        public required string CompanyName { get; init; }
-    }
-
-    public sealed class LoginResponse
-    {
-        public required string AccessToken { get; init; }
-
-        public required string TokenType { get; init; }
-
-        public required DateTime ExpiresAtUtc { get; init; }
-
-        public required AuthenticatedUserDto User { get; init; }
-
-        public required AuthenticatedCompanyDto Company { get; init; }
-
-        public int? DefaultCompanyDatabaseId { get; init; }
-
-        public required bool RequiresDatabaseSelection { get; init; }
-
-        public required IReadOnlyList<TenantDatabaseSummary> TenantDatabases { get; init; }
-    }
-
-    public sealed class CurrentUserResponse
-    {
-        public required AuthenticatedUserDto User { get; init; }
-
-        public required AuthenticatedCompanyDto Company { get; init; }
-
-        public int? DefaultCompanyDatabaseId { get; init; }
-
-        public required bool RequiresDatabaseSelection { get; init; }
-
-        public required IReadOnlyList<TenantDatabaseSummary> TenantDatabases { get; init; }
-    }
 
     public static IEndpointRouteBuilder MapAuthEndpoints(this IEndpointRouteBuilder app)
     {
@@ -151,38 +76,67 @@ public static class AuthEndpoints
                 return Forbidden("User account is inactive. Contact your company administrator.");
             }
 
-            var company = await masterDb.Companies
-                .AsNoTracking()
-                .Where(c => c.CompanyId == user.CompanyId)
-                .Select(c => new
-                {
-                    c.CompanyId,
-                    c.CompanyCode,
-                    c.CompanyName,
-                    c.isActive
-                })
-                .FirstOrDefaultAsync(cancellationToken);
-
-            if (company is null || !company.isActive)
-            {
-                return Forbidden("Company account is inactive or unavailable.");
-            }
-
             var assignedRoles = await userManager.GetRolesAsync(user);
             if (!TryResolveSingleSupportedRole(assignedRoles, out var canonicalRole))
             {
                 return Forbidden(
-                    "User account must hold exactly one supported role ('Admin' or 'Agent'). Contact your administrator.");
+                    "User account must hold exactly one supported role ('SuperAdmin', 'Admin', or 'Agent'). Contact your administrator.");
             }
 
-            var tenantDatabases = await tenantDatabaseResolver.GetActiveTenantDatabasesAsync(
-                user.CompanyId,
-                cancellationToken);
+            var isSuperAdmin = string.Equals(canonicalRole, AppRoles.SuperAdmin, StringComparison.Ordinal);
 
-            if (tenantDatabases.Count == 0)
+            AuthenticatedCompanyDto? companyDto = null;
+            IReadOnlyList<TenantDatabaseSummary> tenantDatabases = Array.Empty<TenantDatabaseSummary>();
+            int? resolvedCompanyId = null;
+
+            if (isSuperAdmin)
             {
-                return Forbidden(
-                    "No active tenant database is available for your company. Contact your administrator.");
+                if (user.CompanyId.HasValue)
+                {
+                    return Forbidden("SuperAdmin accounts cannot belong to a company.");
+                }
+            }
+            else
+            {
+                if (!user.CompanyId.HasValue || user.CompanyId.Value <= 0)
+                {
+                    return Forbidden("Company user account does not have a valid company assignment.");
+                }
+
+                var company = await masterDb.Companies
+                    .AsNoTracking()
+                    .Where(c => c.CompanyId == user.CompanyId.Value)
+                    .Select(c => new
+                    {
+                        c.CompanyId,
+                        c.CompanyCode,
+                        c.CompanyName,
+                        c.isActive
+                    })
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (company is null || !company.isActive)
+                {
+                    return Forbidden("Company account is inactive or unavailable.");
+                }
+
+                tenantDatabases = await tenantDatabaseResolver.GetActiveTenantDatabasesAsync(
+                    user.CompanyId.Value,
+                    cancellationToken);
+
+                if (tenantDatabases.Count == 0)
+                {
+                    return Forbidden(
+                        "No active tenant database is available for your company. Contact your administrator.");
+                }
+
+                resolvedCompanyId = company.CompanyId;
+                companyDto = new AuthenticatedCompanyDto
+                {
+                    CompanyId = company.CompanyId,
+                    CompanyCode = company.CompanyCode.Trim(),
+                    CompanyName = company.CompanyName.Trim()
+                };
             }
 
             if (string.IsNullOrWhiteSpace(user.SecurityStamp))
@@ -220,7 +174,7 @@ public static class AuthEndpoints
             var issuedToken = jwtTokenService.CreateAccessToken(new JwtTokenRequest(
                 UserId: user.Id,
                 Email: userEmail,
-                CompanyId: user.CompanyId,
+                CompanyId: resolvedCompanyId,
                 Role: canonicalRole,
                 SecurityStamp: user.SecurityStamp!));
 
@@ -245,12 +199,7 @@ public static class AuthEndpoints
                     Role = canonicalRole,
                     IsActive = user.IsActive
                 },
-                Company = new AuthenticatedCompanyDto
-                {
-                    CompanyId = company.CompanyId,
-                    CompanyCode = company.CompanyCode.Trim(),
-                    CompanyName = company.CompanyName.Trim()
-                },
+                Company = companyDto,
                 DefaultCompanyDatabaseId = defaultDatabaseId,
                 RequiresDatabaseSelection = tenantDatabases.Count > 1,
                 TenantDatabases = tenantDatabases
@@ -266,7 +215,6 @@ public static class AuthEndpoints
         {
             if (!currentUser.IsAuthenticated ||
                 string.IsNullOrWhiteSpace(currentUser.UserId) ||
-                !currentUser.CompanyId.HasValue ||
                 string.IsNullOrWhiteSpace(currentUser.Role))
             {
                 return Results.Unauthorized();
@@ -288,24 +236,21 @@ public static class AuthEndpoints
                     u.IsActive,
                     u.LockoutEnabled,
                     u.LockoutEnd,
-                    Company = new
-                    {
-                        u.Company.CompanyId,
-                        u.Company.CompanyCode,
-                        u.Company.CompanyName,
-                        u.Company.isActive
-                    }
+                    Company = u.Company != null
+                        ? new
+                        {
+                            u.Company.CompanyId,
+                            u.Company.CompanyCode,
+                            u.Company.CompanyName,
+                            u.Company.isActive
+                        }
+                        : null
                 })
                 .FirstOrDefaultAsync(cancellationToken);
 
             if (userRecord is null)
             {
                 return Results.Unauthorized();
-            }
-
-            if (userRecord.CompanyId != currentUser.CompanyId.Value)
-            {
-                return Forbidden("Authenticated company claim does not match current account membership.");
             }
 
             if (!userRecord.IsActive)
@@ -316,11 +261,6 @@ public static class AuthEndpoints
             if (IsCurrentlyLockedOut(userRecord.LockoutEnabled, userRecord.LockoutEnd, DateTimeOffset.UtcNow))
             {
                 return Forbidden("User account is currently locked.");
-            }
-
-            if (!userRecord.Company.isActive)
-            {
-                return Forbidden("Company account is inactive.");
             }
 
             var roleNames = await (
@@ -336,13 +276,46 @@ public static class AuthEndpoints
                 return Forbidden("User role assignment is invalid or has changed. Please sign in again.");
             }
 
-            var tenantDatabases = await tenantDatabaseResolver.GetActiveTenantDatabasesAsync(
-                userRecord.CompanyId,
-                cancellationToken);
+            var isSuperAdmin = string.Equals(canonicalRole, AppRoles.SuperAdmin, StringComparison.Ordinal);
 
-            if (tenantDatabases.Count == 0)
+            AuthenticatedCompanyDto? companyDto = null;
+            IReadOnlyList<TenantDatabaseSummary> tenantDatabases = Array.Empty<TenantDatabaseSummary>();
+
+            if (isSuperAdmin)
             {
-                return Forbidden("No active tenant database is available for your company.");
+                if (currentUser.CompanyId.HasValue || userRecord.CompanyId.HasValue)
+                {
+                    return Forbidden("SuperAdmin accounts cannot belong to a company.");
+                }
+            }
+            else
+            {
+                if (!currentUser.CompanyId.HasValue ||
+                    userRecord.CompanyId != currentUser.CompanyId.Value)
+                {
+                    return Forbidden("Authenticated company claim does not match current account membership.");
+                }
+
+                if (userRecord.Company is null || !userRecord.Company.isActive)
+                {
+                    return Forbidden("Company account is inactive.");
+                }
+
+                tenantDatabases = await tenantDatabaseResolver.GetActiveTenantDatabasesAsync(
+                    userRecord.CompanyId.Value,
+                    cancellationToken);
+
+                if (tenantDatabases.Count == 0)
+                {
+                    return Forbidden("No active tenant database is available for your company.");
+                }
+
+                companyDto = new AuthenticatedCompanyDto
+                {
+                    CompanyId = userRecord.Company.CompanyId,
+                    CompanyCode = userRecord.Company.CompanyCode.Trim(),
+                    CompanyName = userRecord.Company.CompanyName.Trim()
+                };
             }
 
             int? defaultDatabaseId = tenantDatabases.Count == 1
@@ -363,17 +336,12 @@ public static class AuthEndpoints
                     Role = canonicalRole,
                     IsActive = userRecord.IsActive
                 },
-                Company = new AuthenticatedCompanyDto
-                {
-                    CompanyId = userRecord.Company.CompanyId,
-                    CompanyCode = userRecord.Company.CompanyCode.Trim(),
-                    CompanyName = userRecord.Company.CompanyName.Trim()
-                },
+                Company = companyDto,
                 DefaultCompanyDatabaseId = defaultDatabaseId,
                 RequiresDatabaseSelection = tenantDatabases.Count > 1,
                 TenantDatabases = tenantDatabases
             });
-        }).RequireAuthorization(AuthPolicies.CompanyMember);
+        }).RequireAuthorization(AuthPolicies.AnyAuthenticatedUser);
 
         // 3. Authenticated self-service password change with SecurityStamp rotation
         auth.MapPost("/change-password", async (
@@ -385,7 +353,17 @@ public static class AuthEndpoints
         {
             if (!currentUser.IsAuthenticated ||
                 string.IsNullOrWhiteSpace(currentUser.UserId) ||
-                !currentUser.CompanyId.HasValue)
+                string.IsNullOrWhiteSpace(currentUser.Role))
+            {
+                return Results.Unauthorized();
+            }
+
+            if (!currentUser.IsSuperAdmin && !currentUser.CompanyId.HasValue)
+            {
+                return Results.Unauthorized();
+            }
+
+            if (currentUser.IsSuperAdmin && currentUser.CompanyId.HasValue)
             {
                 return Results.Unauthorized();
             }
@@ -410,10 +388,13 @@ public static class AuthEndpoints
                 });
             }
 
-            var user = await userManager.Users
-                .FirstOrDefaultAsync(
-                    u => u.Id == currentUser.UserId && u.CompanyId == currentUser.CompanyId.Value,
-                    cancellationToken);
+            var user = await (currentUser.IsSuperAdmin
+                ? userManager.Users.FirstOrDefaultAsync(
+                    u => u.Id == currentUser.UserId && u.CompanyId == null,
+                    cancellationToken)
+                : userManager.Users.FirstOrDefaultAsync(
+                    u => u.Id == currentUser.UserId && u.CompanyId == currentUser.CompanyId!.Value,
+                    cancellationToken));
 
             if (user is null)
             {
@@ -430,13 +411,16 @@ public static class AuthEndpoints
                 return Forbidden("User account is currently locked.");
             }
 
-            var isCompanyActive = await masterDb.Companies
-                .AsNoTracking()
-                .AnyAsync(c => c.CompanyId == user.CompanyId && c.isActive, cancellationToken);
-
-            if (!isCompanyActive)
+            if (!currentUser.IsSuperAdmin)
             {
-                return Forbidden("Company account is inactive.");
+                var isCompanyActive = await masterDb.Companies
+                    .AsNoTracking()
+                    .AnyAsync(c => c.CompanyId == user.CompanyId && c.isActive, cancellationToken);
+
+                if (!isCompanyActive)
+                {
+                    return Forbidden("Company account is inactive.");
+                }
             }
 
             try
@@ -515,7 +499,7 @@ public static class AuthEndpoints
                     message = "Concurrency conflict: the user account was modified concurrently. Please retry."
                 });
             }
-        }).RequireAuthorization(AuthPolicies.CompanyMember);
+        }).RequireAuthorization(AuthPolicies.AnyAuthenticatedUser);
 
         return app;
     }

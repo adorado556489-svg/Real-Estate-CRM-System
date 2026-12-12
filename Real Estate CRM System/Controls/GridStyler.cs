@@ -32,6 +32,7 @@ internal static class GridStyler
         typeof(DataGridView).GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic);
 
     private static readonly ConditionalWeakTable<DataGridView, GridBehaviorState> States = new();
+    private static readonly ConditionalWeakTable<ComboBox, ComboBoxDropDownState> ComboStates = new();
 
     public static void Apply(DataGridView grid, Control owner)
     {
@@ -68,6 +69,7 @@ internal static class GridStyler
 
             grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
             grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.DisplayedCellsExceptHeaders;
             grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
             {
                 BackColor = Theme.GridHeaderBg,
@@ -87,9 +89,9 @@ internal static class GridStyler
                 SelectionBackColor = Theme.SkyTint,
                 SelectionForeColor = Theme.TextPrimary,
                 Font = Theme.GetFont(ThemeFont.Body, owner),
-                Padding = new Padding(owner.Px(10), owner.Px(5), owner.Px(10), owner.Px(5)),
+                Padding = new Padding(owner.Px(10), owner.Px(6), owner.Px(10), owner.Px(6)),
                 Alignment = DataGridViewContentAlignment.MiddleLeft,
-                WrapMode = DataGridViewTriState.False,
+                WrapMode = DataGridViewTriState.True,
             };
 
             grid.AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle
@@ -109,7 +111,12 @@ internal static class GridStyler
             grid.ColumnHeadersHeight = headerHeight;
         }
 
-        if (grid.RowTemplate.Height != rowHeight)
+        if (grid.RowTemplate.MinimumHeight != rowHeight)
+        {
+            grid.RowTemplate.MinimumHeight = rowHeight;
+        }
+
+        if (grid.RowTemplate.Height < rowHeight)
         {
             grid.RowTemplate.Height = rowHeight;
         }
@@ -117,9 +124,9 @@ internal static class GridStyler
         for (int i = 0; i < grid.Rows.Count; i++)
         {
             var row = grid.Rows[i];
-            if (row.Height != rowHeight)
+            if (row.MinimumHeight != rowHeight)
             {
-                row.Height = rowHeight;
+                row.MinimumHeight = rowHeight;
             }
         }
 
@@ -144,9 +151,9 @@ internal static class GridStyler
         column.HeaderCell.Style.Alignment = DataGridViewContentAlignment.MiddleRight;
     }
 
-    public static void ApplyColumnAlignment(DataGridViewColumn column, RealEstate.desktop.Common.UiValueKind kind)
+    public static void ApplyColumnAlignment(DataGridViewColumn column, RealEstate.desktop.Styling.UiValueKind kind)
     {
-        if (RealEstate.desktop.Common.UiAlignmentRules.IsRightAligned(kind))
+        if (RealEstate.desktop.Styling.UiAlignmentRules.IsRightAligned(kind))
         {
             AlignRight(column);
         }
@@ -196,6 +203,7 @@ internal static class GridStyler
 
         var visibleCols = new List<(DataGridViewColumn Column, int MinWidth, float FillWeight)>(specs.Count);
         int totalMinWidth = 0;
+        var headerFont = grid.ColumnHeadersDefaultCellStyle?.Font ?? Theme.GetFont(ThemeFont.SmallSemibold, owner);
 
         for (int i = 0; i < specs.Count; i++)
         {
@@ -206,7 +214,12 @@ internal static class GridStyler
                 continue;
             }
 
-            int minWidth = Math.Max(owner.Px(spec.LogicalMinWidth), 24);
+            int sortGlyphPad = col.SortMode == DataGridViewColumnSortMode.NotSortable ? 0 : owner.Px(18);
+            int headerMinWidth = string.IsNullOrWhiteSpace(col.HeaderText)
+                ? 0
+                : TextDraw.Measure(col.HeaderText, headerFont).Width + owner.Px(22) + sortGlyphPad;
+
+            int minWidth = Math.Max(Math.Max(owner.Px(spec.LogicalMinWidth), headerMinWidth), 24);
             visibleCols.Add((col, minWidth, Math.Max(1f, spec.FillWeight)));
             totalMinWidth += minWidth;
         }
@@ -488,6 +501,208 @@ internal static class GridStyler
         return panelH;
     }
 
+    public static void ConfigureAutoDropDownWidth(ComboBox? combo, Control owner, int maxLogicalWidth = 460)
+    {
+        if (combo is null || owner is null)
+        {
+            return;
+        }
+
+        var state = ComboStates.GetOrCreateValue(combo);
+        state.Owner = owner;
+        state.MaxLogicalWidth = Math.Max(180, maxLogicalWidth);
+
+        if (state.Attached)
+        {
+            return;
+        }
+
+        state.Attached = true;
+        combo.DropDown += (_, _) =>
+        {
+            if (combo.IsDisposed || state.Owner.IsDisposed)
+            {
+                return;
+            }
+
+            var font = combo.Font ?? Theme.GetFont(ThemeFont.Body, state.Owner);
+            int widest = combo.Width;
+            int extra = SystemInformation.VerticalScrollBarWidth + state.Owner.Px(18);
+            foreach (object? item in combo.Items)
+            {
+                string? text = combo.GetItemText(item);
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    int w = TextDraw.Measure(text, font).Width + extra;
+                    if (w > widest)
+                    {
+                        widest = w;
+                    }
+                }
+            }
+
+            int maxPx = state.Owner.Px(state.MaxLogicalWidth);
+            int target = Math.Max(combo.Width, Math.Min(widest, Math.Max(combo.Width, maxPx)));
+            if (combo.DropDownWidth != target)
+            {
+                combo.DropDownWidth = target;
+            }
+        };
+    }
+
+    public static int MeasureWrappedHeight(
+        Control owner,
+        string? text,
+        Font font,
+        int width,
+        int minHeight,
+        int verticalPaddingLogical = 6)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(font);
+
+        if (string.IsNullOrWhiteSpace(text) || width <= 0)
+        {
+            return minHeight;
+        }
+
+        var measured = TextDraw.MeasureWrapped(text, font, Math.Max(owner.Px(40), width));
+        return Math.Max(minHeight, measured.Height + owner.Px(verticalPaddingLogical));
+    }
+
+    public static int LayoutKeyValueRows(
+        Control owner,
+        IReadOnlyList<(Label KeyLabel, Label ValueLabel)> rows,
+        int cardWidth,
+        int insetLogical = Theme.Metrics.CardInset,
+        int headerLogical = Theme.Metrics.CardHeader,
+        int bottomPadLogical = Theme.Metrics.CardBottomInset,
+        int keyColLogicalWidth = 165,
+        int rowGapLogical = 8)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(rows);
+
+        int inset = owner.Px(insetLogical);
+        int y = owner.Px(headerLogical);
+        int bottomPad = owner.Px(bottomPadLogical);
+        int innerW = Math.Max(owner.Px(200), cardWidth - inset * 2);
+
+        int colGap = owner.Px(14);
+        int maxKeyW = Math.Max(owner.Px(90), innerW / 2 - colGap);
+        int keyColW = Math.Min(owner.Px(keyColLogicalWidth), maxKeyW);
+        int valColW = Math.Max(owner.Px(110), innerW - keyColW - colGap);
+
+        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, owner);
+        var valFont = Theme.GetFont(ThemeFont.Body, owner);
+        int rowGap = owner.Px(rowGapLogical);
+        int minRowH = owner.Px(22);
+
+        foreach (var (keyLabel, valueLabel) in rows)
+        {
+            keyLabel.Font = keyFont;
+            keyLabel.UseMnemonic = false;
+            valueLabel.Font = valFont;
+            valueLabel.UseMnemonic = false;
+
+            int keyH = MeasureWrappedHeight(owner, keyLabel.Text, keyFont, keyColW, minRowH, verticalPaddingLogical: 4);
+            int valH = MeasureWrappedHeight(owner, valueLabel.Text, valFont, valColW, minRowH, verticalPaddingLogical: 4);
+            int rowH = Math.Max(keyH, valH);
+
+            keyLabel.Bounds = new Rectangle(inset, y, keyColW, rowH);
+            valueLabel.Bounds = new Rectangle(inset + keyColW + colGap, y, valColW, rowH);
+            y += rowH + rowGap;
+        }
+
+        return rows.Count > 0 ? y - rowGap + bottomPad : y + bottomPad;
+    }
+
+    public static int LayoutDialogFooter(
+        Control owner,
+        IReadOnlyList<Control> leftButtons,
+        IReadOnlyList<Control> rightButtons,
+        int left,
+        int clientBottomY,
+        int width,
+        int buttonLogicalHeight = 38,
+        int buttonGapLogical = 8,
+        int rowGapLogical = 8,
+        int minLogicalWidth = 86)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+
+        int btnH = owner.Px(buttonLogicalHeight);
+        int gap = owner.Px(buttonGapLogical);
+        int rowGap = owner.Px(rowGapLogical);
+
+        var leftList = leftButtons.Where(b => b.Visible).ToList();
+        var rightList = rightButtons.Where(b => b.Visible).ToList();
+
+        int[] leftWidths = leftList.Select(b => MeasureButtonWidth(owner, b, minLogicalWidth)).ToArray();
+        int[] rightWidths = rightList.Select(b => MeasureButtonWidth(owner, b, minLogicalWidth)).ToArray();
+
+        int totalLeftW = leftWidths.Sum() + Math.Max(0, leftWidths.Length - 1) * gap;
+        int totalRightW = rightWidths.Sum() + Math.Max(0, rightWidths.Length - 1) * gap;
+        int separator = (leftList.Count > 0 && rightList.Count > 0) ? gap : 0;
+
+        if (totalLeftW + separator + totalRightW <= width)
+        {
+            int y = clientBottomY - btnH;
+            int x = left;
+            for (int i = 0; i < leftList.Count; i++)
+            {
+                leftList[i].Bounds = new Rectangle(x, y, leftWidths[i], btnH);
+                x += leftWidths[i] + gap;
+            }
+
+            int rx = left + width;
+            for (int i = rightList.Count - 1; i >= 0; i--)
+            {
+                rx -= rightWidths[i];
+                rightList[i].Bounds = new Rectangle(rx, y, rightWidths[i], btnH);
+                rx -= gap;
+            }
+
+            return btnH;
+        }
+
+        // Two clean rows when narrow or scaled at high DPI: secondary/left row above primary/right row.
+        int bottomRowY = clientBottomY - btnH;
+        int rxWrapped = left + width;
+        int rightRowBottom = bottomRowY;
+        for (int i = rightList.Count - 1; i >= 0; i--)
+        {
+            if (rxWrapped < left + width && rxWrapped - rightWidths[i] < left)
+            {
+                bottomRowY -= btnH + rowGap;
+                rxWrapped = left + width;
+            }
+
+            rxWrapped -= rightWidths[i];
+            rightList[i].Bounds = new Rectangle(rxWrapped, bottomRowY, rightWidths[i], btnH);
+            rxWrapped -= gap;
+        }
+
+        int topRowY = leftList.Count > 0 ? bottomRowY - rowGap - btnH : bottomRowY;
+        if (leftList.Count > 0)
+        {
+            int x = left;
+            for (int i = 0; i < leftList.Count; i++)
+            {
+                if (x > left && x + leftWidths[i] > left + width)
+                {
+                    x = left;
+                    topRowY += btnH + rowGap;
+                }
+
+                leftList[i].Bounds = new Rectangle(x, topRowY, leftWidths[i], btnH);
+                x += leftWidths[i] + gap;
+            }
+        }
+
+        return (rightRowBottom + btnH) - topRowY;
+    }
+
     private static void AttachHandlers(DataGridView grid, GridBehaviorState state)
     {
         grid.CellPainting += (_, e) =>
@@ -642,6 +857,13 @@ internal static class GridStyler
         {
             grid.Rows[prev].DefaultCellStyle.BackColor = Color.Empty;
         }
+    }
+
+    private sealed class ComboBoxDropDownState
+    {
+        public Control Owner { get; set; } = null!;
+        public int MaxLogicalWidth { get; set; } = 460;
+        public bool Attached { get; set; }
     }
 
     private sealed class GridBehaviorState

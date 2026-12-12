@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -11,43 +12,6 @@ namespace RealEstate.api.Endpoints;
 public static class CustomerEndpoints
 {
     private const int MaxSearchLength = 200;
-
-    public sealed class CustomerResponse
-    {
-        public required int CustomerId { get; init; }
-        public required string CustomerCode { get; init; }
-        public required int LeadId { get; init; }
-        public required string CustomerType { get; init; }
-        public required string FirstName { get; init; }
-        public string? MiddleName { get; init; }
-        public required string LastName { get; init; }
-        public string? Email { get; init; }
-        public string? PhoneNumber { get; init; }
-        public string? Notes { get; init; }
-        public required string AssignedAgentUserId { get; init; }
-        public required string ConvertedByUserId { get; init; }
-        public required DateTime ConvertedAt { get; init; }
-        public required string Status { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? UpdatedAt { get; init; }
-
-        // Originating Lead metadata
-        public required string LeadCode { get; init; }
-        public required string LeadType { get; init; }
-        public required string LeadStatus { get; init; }
-        public string? LeadSource { get; init; }
-        public required bool LeadIsActive { get; init; }
-        public required DateTime LeadCreatedAt { get; init; }
-    }
-
-    public sealed class PaginatedCustomersResponse
-    {
-        public required IReadOnlyList<CustomerResponse> Items { get; init; }
-        public required int Page { get; init; }
-        public required int PageSize { get; init; }
-        public required int TotalCount { get; init; }
-        public required int TotalPages { get; init; }
-    }
 
     private sealed class CustomerListProjection
     {
@@ -156,7 +120,7 @@ public static class CustomerEndpoints
                 });
             }
 
-            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+            var (tenantDb, tenantError) = await TenantEndpointHelper.CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
 
             if (tenantError is not null)
@@ -268,7 +232,7 @@ public static class CustomerEndpoints
                 });
             }
 
-            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+            var (tenantDb, tenantError) = await TenantEndpointHelper.CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
 
             if (tenantError is not null)
@@ -320,7 +284,7 @@ public static class CustomerEndpoints
                 });
             }
 
-            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+            var (tenantDb, tenantError) = await TenantEndpointHelper.CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
 
             if (tenantError is not null)
@@ -387,65 +351,6 @@ public static class CustomerEndpoints
             LeadIsActive = lead.IsActive,
             LeadCreatedAt = SpecifyUtc(lead.CreatedAt)
         };
-    }
-
-    private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(
-        ITenantDbContextFactory tenantDbContextFactory,
-        int companyId,
-        int companyDatabaseId,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var tenantDb = await tenantDbContextFactory.CreateDbContextAsync(
-                companyId,
-                companyDatabaseId,
-                cancellationToken);
-
-            return (tenantDb, null);
-        }
-        catch (TenantAuthenticationRequiredException)
-        {
-            return (null, Results.Unauthorized());
-        }
-        catch (TenantAccessForbiddenException)
-        {
-            return (null, Forbidden("Forbidden: you do not have permission to access resources belonging to another company."));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("No active tenant database registration", StringComparison.Ordinal))
-        {
-            return (null, Results.NotFound(new
-            {
-                message = "The requested tenant database registration does not exist or is inactive."
-            }));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Multiple active tenant database registrations", StringComparison.Ordinal))
-        {
-            return (null, Results.BadRequest(new
-            {
-                message = "Multiple active tenant database registrations exist for this company. Specify an explicit companyDatabaseId."
-            }));
-        }
-        catch (TenantConfigurationException)
-        {
-            return (null, Results.Json(
-                new { message = "Tenant database configuration is incomplete or unavailable." },
-                statusCode: StatusCodes.Status500InternalServerError));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("is not configured under", StringComparison.Ordinal) ||
-                                                   ex.Message.Contains("is missing on tenant database registration", StringComparison.Ordinal))
-        {
-            return (null, Results.Json(
-                new { message = "Tenant database configuration is incomplete or unavailable." },
-                statusCode: StatusCodes.Status500InternalServerError));
-        }
-        catch (InvalidOperationException)
-        {
-            return (null, Results.BadRequest(new
-            {
-                message = "Unable to resolve the target tenant database request."
-            }));
-        }
     }
 
     private static IResult Forbidden(string message) =>

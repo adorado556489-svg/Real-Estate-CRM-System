@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -376,7 +376,7 @@ public sealed class OfferDetailsDialog : Form
             ? $"#{_offer.OfferId}"
             : _offer.OfferCode;
 
-        int titleW = Math.Max(this.Px(140), leftLimit - pad - this.Px(12));
+        int titleW = Math.Max(0, leftLimit - pad - this.Px(12));
         TextDraw.Draw(
             g,
             $"Offer {offerCodeDisplay} — {SalesOpportunityDetailsDialog.FormatCurrencyExact(_offer.OfferAmount)}",
@@ -457,31 +457,8 @@ public sealed class OfferDetailsDialog : Form
     private void LayoutInfoCard()
     {
         int cardW = Math.Max(this.Px(300), _scrollHost.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - this.Px(4));
-        int inset = _infoCard.ContentInset;
-        int contentW = Math.Max(this.Px(200), cardW - inset * 2);
-
-        int keyW = Math.Clamp((int)(contentW * 0.30f), this.Px(150), this.Px(205));
-        int gap = this.Px(12);
-        int valW = Math.Max(this.Px(120), contentW - keyW - gap);
-
-        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-        var valFont = Theme.GetFont(ThemeFont.Body, this);
-
-        int rowY = this.Px(74);
-        int rowSpacing = this.Px(8);
-
-        foreach (var (keyLabel, valLabel) in _rows)
-        {
-            keyLabel.Font = keyFont;
-            valLabel.Font = valFont;
-
-            int rowH = LeadDialogHelper.MeasureHeight(this, valLabel.Text, valFont, valW, this.Px(24), verticalPadding: 6);
-            keyLabel.Bounds = new Rectangle(inset, rowY + this.Px(2), keyW, Math.Max(this.Px(20), rowH));
-            valLabel.Bounds = new Rectangle(inset + keyW + gap, rowY, valW, rowH);
-            rowY += rowH + rowSpacing;
-        }
-
-        _infoCard.Bounds = new Rectangle(0, 0, cardW, rowY + inset);
+        int totalH = GridStyler.LayoutKeyValueRows(this, _rows, cardW, keyColLogicalWidth: 175, rowGapLogical: 8);
+        _infoCard.Bounds = new Rectangle(0, 0, cardW, totalH);
     }
 
     private void ShowStatusBanner(string message, bool isError, bool showRetry)

@@ -5,10 +5,9 @@ using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -19,10 +18,35 @@ namespace RealEstate.api.Endpoints;
 
 public static partial class ViewingAppointmentEndpoints
 {
-    private const int MaxSerializableRetries = 3;
-    private const int SqlDeadlockErrorNumber = 1205;
-
-    private static readonly AsyncLocal<Dictionary<string, string>?> ActiveDeserializationErrors = new();
+    internal static readonly SerializableTransactionOptions SerializableSchedulingConfig = new()
+    {
+        MaxRetries = SerializableTransactionExecutor.DefaultMaxRetries,
+        IsolationLevel = IsolationLevel.Serializable,
+        RetryDelayStepMs = SerializableTransactionExecutor.DefaultRetryDelayStepMs,
+        IncludeSqlLockTimeout = false,
+        IncludeRecordCodeLockConflicts = false,
+        WalkFullExceptionChainForDeadlock = false,
+        CloseConnectionOnTransientRetry = true,
+        CatchDbUpdateConcurrencyException = true,
+        CatchConstraintConflict = true,
+        WalkFullExceptionChainForConstraintConflict = false,
+        TransientRetriesExhaustedResult = static () => Results.Conflict(new
+        {
+            message = "Scheduling conflict: another concurrent booking modified the same property or agent schedule. Please retry."
+        }),
+        ConcurrencyConflictResult = static _ => Results.Conflict(new
+        {
+            message = "Scheduling conflict: the viewing appointment was modified concurrently."
+        }),
+        ConstraintConflictResult = static _ => Results.Conflict(new
+        {
+            message = "Unable to save the viewing appointment due to a database constraint conflict."
+        }),
+        FallbackConflictResult = static () => Results.Conflict(new
+        {
+            message = "Scheduling conflict: unable to complete the booking due to concurrent updates."
+        })
+    };
 
     // Matches ISO 8601 date-time values that explicitly include a UTC marker ('Z'/'z')
     // or a numeric timezone offset ('+HH:mm', '-HH:mm', '+HHmm', '-HHmm', '+HH', '-HH').
@@ -30,107 +54,6 @@ public static partial class ViewingAppointmentEndpoints
         @"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(:\d{2}(\.\d{1,7})?)?([Zz]|[+-]\d{2}(:?\d{2})?)$",
         RegexOptions.CultureInvariant)]
     private static partial Regex ExplicitTimeZoneIso8601Regex();
-
-    // Client-supplied fields for scheduling a new viewing appointment (always starts as Scheduled).
-    // Server-controlled fields (ViewingAppointmentId, Status, CancellationReason, CompletedAt,
-    // CancelledAt, CreatedAt, UpdatedAt) are excluded.
-    public sealed class CreateViewingAppointmentRequest : IJsonOnDeserializing, IJsonOnDeserialized
-    {
-        public int? PropertyId { get; set; }
-
-        public int? LeadId { get; set; }
-
-        public string? AssignedAgentUserId { get; set; }
-
-        [JsonConverter(typeof(ScheduledStartAtOffsetConverter))]
-        public DateTimeOffset? ScheduledStartAt { get; set; }
-
-        [JsonConverter(typeof(ScheduledEndAtOffsetConverter))]
-        public DateTimeOffset? ScheduledEndAt { get; set; }
-
-        public string? Notes { get; set; }
-
-        public string? OutcomeNotes { get; set; }
-
-        [JsonIgnore]
-        internal Dictionary<string, string>? TimeZoneValidationErrors { get; private set; }
-
-        void IJsonOnDeserializing.OnDeserializing() =>
-            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        void IJsonOnDeserialized.OnDeserialized()
-        {
-            TimeZoneValidationErrors = ActiveDeserializationErrors.Value;
-            ActiveDeserializationErrors.Value = null;
-        }
-    }
-
-    // Client-editable fields for updating/rescheduling a Scheduled or Confirmed appointment.
-    // Workflow status, cancellation fields, and server timestamps remain server-controlled.
-    public sealed class UpdateViewingAppointmentRequest : IJsonOnDeserializing, IJsonOnDeserialized
-    {
-        public int? PropertyId { get; set; }
-
-        public int? LeadId { get; set; }
-
-        public string? AssignedAgentUserId { get; set; }
-
-        [JsonConverter(typeof(ScheduledStartAtOffsetConverter))]
-        public DateTimeOffset? ScheduledStartAt { get; set; }
-
-        [JsonConverter(typeof(ScheduledEndAtOffsetConverter))]
-        public DateTimeOffset? ScheduledEndAt { get; set; }
-
-        public string? Notes { get; set; }
-
-        public string? OutcomeNotes { get; set; }
-
-        [JsonIgnore]
-        internal Dictionary<string, string>? TimeZoneValidationErrors { get; private set; }
-
-        void IJsonOnDeserializing.OnDeserializing() =>
-            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        void IJsonOnDeserialized.OnDeserialized()
-        {
-            TimeZoneValidationErrors = ActiveDeserializationErrors.Value;
-            ActiveDeserializationErrors.Value = null;
-        }
-    }
-
-    public sealed class CompleteViewingAppointmentRequest
-    {
-        public string? OutcomeNotes { get; set; }
-    }
-
-    public sealed class CancelViewingAppointmentRequest
-    {
-        public string? CancellationReason { get; set; }
-    }
-
-    public sealed class NoShowViewingAppointmentRequest
-    {
-        public string? OutcomeNotes { get; set; }
-    }
-
-    public sealed class ViewingAppointmentResponse
-    {
-        public required int ViewingAppointmentId { get; init; }
-        public required string AppointmentCode { get; init; }
-        public required int PropertyId { get; init; }
-        public required int LeadId { get; init; }
-        public required string AssignedAgentUserId { get; init; }
-        public required DateTime ScheduledStartAt { get; init; }
-        public required DateTime ScheduledEndAt { get; init; }
-        public required string Status { get; init; }
-        public string? Notes { get; init; }
-        public string? OutcomeNotes { get; init; }
-        public string? CancellationReason { get; init; }
-        public DateTime? CompletedAt { get; init; }
-        public DateTime? CancelledAt { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? UpdatedAt { get; init; }
-    }
 
     private sealed class ValidatedAppointmentInput
     {
@@ -142,83 +65,6 @@ public static partial class ViewingAppointmentEndpoints
         public string? Notes { get; init; }
         public string? OutcomeNotes { get; init; }
     }
-
-    private abstract class ExplicitOffsetDateTimeOffsetConverter(string fieldName) : JsonConverter<DateTimeOffset?>
-    {
-        public override DateTimeOffset? Read(
-            ref Utf8JsonReader reader,
-            Type typeToConvert,
-            JsonSerializerOptions options)
-        {
-            if (reader.TokenType == JsonTokenType.Null)
-            {
-                return null;
-            }
-
-            if (reader.TokenType != JsonTokenType.String)
-            {
-                RecordError(
-                    $"{fieldName} must be an ISO 8601 timestamp string with an explicit UTC marker ('Z') or timezone offset (e.g., '+08:00').");
-                reader.Skip();
-                return null;
-            }
-
-            var raw = reader.GetString()?.Trim();
-            if (string.IsNullOrEmpty(raw))
-            {
-                return null;
-            }
-
-            if (!HasExplicitTimeZoneOffset(raw))
-            {
-                RecordError(
-                    $"{fieldName} must include an explicit UTC marker ('Z') or timezone offset (e.g., '+08:00').");
-                return null;
-            }
-
-            if (!DateTimeOffset.TryParse(
-                    raw,
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var parsed))
-            {
-                RecordError($"{fieldName} is not a valid ISO 8601 timestamp.");
-                return null;
-            }
-
-            return parsed;
-        }
-
-        public override void Write(
-            Utf8JsonWriter writer,
-            DateTimeOffset? value,
-            JsonSerializerOptions options)
-        {
-            if (value.HasValue)
-            {
-                writer.WriteStringValue(value.Value);
-            }
-            else
-            {
-                writer.WriteNullValue();
-            }
-        }
-
-        private void RecordError(string message)
-        {
-            var errors = ActiveDeserializationErrors.Value;
-            if (errors is not null)
-            {
-                errors[fieldName] = message;
-            }
-        }
-    }
-
-    private sealed class ScheduledStartAtOffsetConverter()
-        : ExplicitOffsetDateTimeOffsetConverter(nameof(CreateViewingAppointmentRequest.ScheduledStartAt));
-
-    private sealed class ScheduledEndAtOffsetConverter()
-        : ExplicitOffsetDateTimeOffsetConverter(nameof(CreateViewingAppointmentRequest.ScheduledEndAt));
 
     public static IEndpointRouteBuilder MapViewingAppointmentEndpoints(this IEndpointRouteBuilder app)
     {
@@ -299,7 +145,7 @@ public static partial class ViewingAppointmentEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableSchedulingAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -383,6 +229,7 @@ public static partial class ViewingAppointmentEndpoints
                         $"/companies/{companyId}/databases/{companyDatabaseId}/viewing-appointments/{appointment.ViewingAppointmentId}",
                         ToResponse(appointment));
                 },
+                SerializableSchedulingConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -676,7 +523,7 @@ public static partial class ViewingAppointmentEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableSchedulingAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -788,6 +635,7 @@ public static partial class ViewingAppointmentEndpoints
 
                     return Results.Ok(ToResponse(appointment));
                 },
+                SerializableSchedulingConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -833,7 +681,7 @@ public static partial class ViewingAppointmentEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableSchedulingAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -917,6 +765,7 @@ public static partial class ViewingAppointmentEndpoints
 
                     return Results.Ok(ToResponse(appointment));
                 },
+                SerializableSchedulingConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -976,7 +825,7 @@ public static partial class ViewingAppointmentEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableSchedulingAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1039,6 +888,7 @@ public static partial class ViewingAppointmentEndpoints
 
                     return Results.Ok(ToResponse(appointment));
                 },
+                SerializableSchedulingConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1115,7 +965,7 @@ public static partial class ViewingAppointmentEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableSchedulingAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1175,6 +1025,7 @@ public static partial class ViewingAppointmentEndpoints
 
                     return Results.Ok(ToResponse(appointment));
                 },
+                SerializableSchedulingConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1234,7 +1085,7 @@ public static partial class ViewingAppointmentEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableSchedulingAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1295,6 +1146,7 @@ public static partial class ViewingAppointmentEndpoints
 
                     return Results.Ok(ToResponse(appointment));
                 },
+                SerializableSchedulingConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1344,77 +1196,6 @@ public static partial class ViewingAppointmentEndpoints
         Results.Json(
             new { message },
             statusCode: StatusCodes.Status403Forbidden);
-
-    // Executes a conflict-check-and-save operation inside a SQL Server Serializable transaction.
-    // If two simultaneous requests collide on key-range lock conversion (SQL error 1205),
-    // clears tracked state and retries so the surviving booking commits and the competing booking
-    // cleanly observes the committed row and returns 409 Conflict (without leaking SQL internals).
-    private static async Task<IResult> ExecuteSerializableSchedulingAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (int attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            try
-            {
-                await using var transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "Scheduling conflict: another concurrent booking modified the same property or agent schedule. Please retry."
-                    });
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Scheduling conflict: the viewing appointment was modified concurrently."
-                });
-            }
-            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Unable to save the viewing appointment due to a database constraint conflict."
-                });
-            }
-        }
-
-        return Results.Conflict(new
-        {
-            message = "Scheduling conflict: unable to complete the booking due to concurrent updates."
-        });
-    }
-
-    private static bool IsTransientSerializationDeadlock(Exception ex) =>
-        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
-        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
-
-    // Recognizes SQL Server constraint violations: 547 (FK/CHECK), 2601 & 2627 (unique index/constraint).
-    private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
 
     // Only active, non-Closed, non-Lost Buyer leads assigned to the authenticated Agent can have viewing appointments scheduled or confirmed.
     private static async Task<IResult?> ValidateActiveBuyerLeadAsync(
@@ -1820,7 +1601,7 @@ public static partial class ViewingAppointmentEndpoints
         }, errors);
     }
 
-    private static bool HasExplicitTimeZoneOffset(string rawTimestamp) =>
+    internal static bool HasExplicitTimeZoneOffset(string rawTimestamp) =>
         ExplicitTimeZoneIso8601Regex().IsMatch(rawTimestamp);
 
     // SQL Server datetime2 columns materialize with DateTimeKind.Unspecified when read back by EF Core;

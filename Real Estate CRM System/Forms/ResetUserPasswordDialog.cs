@@ -1,6 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -12,7 +13,7 @@ namespace RealEstate.desktop.Forms;
 /// </summary>
 public sealed class ResetUserPasswordDialog : Form
 {
-    private readonly CrmApiClient _api;
+    private readonly AgentsUsersController _controller;
     private readonly CompanyUserDto _target;
     private readonly bool _isSelf;
     private readonly CancellationTokenSource _dialogCts = new();
@@ -36,10 +37,17 @@ public sealed class ResetUserPasswordDialog : Form
     public string? ResultMessage { get; private set; }
 
     public ResetUserPasswordDialog(CrmApiClient api, CompanyUserDto targetUser)
+        : this(
+            new AgentsUsersController(api ?? throw new ArgumentNullException(nameof(api))),
+            targetUser)
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public ResetUserPasswordDialog(AgentsUsersController controller, CompanyUserDto targetUser)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _target = targetUser ?? throw new ArgumentNullException(nameof(targetUser));
-        _isSelf = string.Equals(targetUser.Id, _api.Session.User?.Id, StringComparison.Ordinal);
+        _isSelf = _controller.IsCurrentUser(targetUser.Id);
 
         Text = $"Reset Password — {targetUser.DisplayName}";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -254,7 +262,7 @@ public sealed class ResetUserPasswordDialog : Form
             return;
         }
 
-        if (!_api.Session.IsAdmin)
+        if (!_controller.IsAdmin)
         {
             ShowError("Only Administrators can reset user passwords.");
             return;
@@ -316,53 +324,42 @@ public sealed class ResetUserPasswordDialog : Form
 
         try
         {
-            var response = await _api.ResetCompanyUserPasswordAsync(
+            var result = await _controller.ResetUserPasswordAsync(
                 _target.Id,
                 new AdminResetPasswordDto { NewPassword = newPassword },
                 _dialogCts.Token);
 
-            ResultMessage = response.Message;
-
-            if (!IsDisposed)
+            if (IsDisposed || result.WasCanceled)
             {
-                ClearPasswordInputs();
-                DialogResult = DialogResult.OK;
-                Close();
-            }
-        }
-        catch (OperationCanceledException) when (_dialogCts.IsCancellationRequested)
-        {
-            // Dialog closed during submission.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                if (!IsDisposed)
-                {
-                    ClearPasswordInputs();
-                    DialogResult = DialogResult.Cancel;
-                    Close();
-                }
-
                 return;
             }
 
-            if (!IsDisposed)
+            if (result.SessionExpired)
             {
-                _validation.ApplyApiFieldErrors(ex, new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase)
+                ClearPasswordInputs();
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                if (result.ApiError is not null)
                 {
-                    ["NewPassword"] = _txtNewPassword,
-                });
-                ShowError(ex.Message);
+                    _validation.ApplyApiFieldErrors(result.ApiError, new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["NewPassword"] = _txtNewPassword,
+                    });
+                }
+
+                ShowError(result.ErrorMessage ?? InputValidation.FriendlyUnexpectedSaveError("resetting the password"));
+                return;
             }
-        }
-        catch (Exception)
-        {
-            if (!IsDisposed)
-            {
-                ShowError(InputValidation.FriendlyUnexpectedSaveError("resetting the password"));
-            }
+
+            ResultMessage = result.Message;
+            ClearPasswordInputs();
+            DialogResult = DialogResult.OK;
+            Close();
         }
         finally
         {

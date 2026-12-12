@@ -18,21 +18,39 @@ public static class AuthPolicies
 
     public const string CompanyMember = "CompanyMember";
 
+    public const string SuperAdminOnly = "SuperAdminOnly";
+
+    public const string AnyAuthenticatedUser = "AnyAuthenticatedUser";
+
     public static void ConfigureAuthorization(AuthorizationOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
 
         var authenticatedCompanyMemberPolicy = new AuthorizationPolicyBuilder()
             .RequireAuthenticatedUser()
-            .RequireAssertion(context => HasValidSingleSupportedRole(context.User, AppRoles.All))
+            .RequireAssertion(context => HasValidSingleSupportedRole(context.User, AppRoles.CompanyRoles))
             .Build();
 
-        // Require authentication across all endpoints by default; only explicitly marked
-        // endpoints (such as POST /auth/login) may opt into AllowAnonymous().
+        var authenticatedSuperAdminPolicy = new AuthorizationPolicyBuilder()
+            .RequireAuthenticatedUser()
+            .RequireAssertion(context => HasValidSuperAdmin(context.User))
+            .Build();
+
+        var anyAuthenticatedUserPolicy = new AuthorizationPolicyBuilder()
+            .RequireAuthenticatedUser()
+            .RequireAssertion(context =>
+                HasValidSuperAdmin(context.User) ||
+                HasValidSingleSupportedRole(context.User, AppRoles.CompanyRoles))
+            .Build();
+
+        // Require company-scoped authentication across all endpoints by default; only explicitly
+        // marked endpoints (such as POST /auth/login, /auth/me, or /platform/*) use a different policy.
         options.FallbackPolicy = authenticatedCompanyMemberPolicy;
         options.DefaultPolicy = authenticatedCompanyMemberPolicy;
 
         options.AddPolicy(CompanyMember, authenticatedCompanyMemberPolicy);
+        options.AddPolicy(SuperAdminOnly, authenticatedSuperAdminPolicy);
+        options.AddPolicy(AnyAuthenticatedUser, anyAuthenticatedUserPolicy);
 
         options.AddPolicy(AdminOnly, policy =>
         {
@@ -62,12 +80,28 @@ public static class AuthPolicies
         ClaimsPrincipal principal,
         IReadOnlyList<string> allowedRoles)
     {
-        if (!HttpContextAuthenticatedUserAccessor.TryValidatePrincipal(principal, out _, out _, out var role))
+        if (!HttpContextAuthenticatedUserAccessor.TryValidatePrincipal(
+                principal,
+                out _,
+                out int? companyId,
+                out var role))
         {
             return false;
         }
 
-        return allowedRoles.Any(r => string.Equals(r, role, StringComparison.Ordinal));
+        return companyId is > 0 &&
+               allowedRoles.Any(r => string.Equals(r, role, StringComparison.Ordinal));
+    }
+
+    private static bool HasValidSuperAdmin(ClaimsPrincipal principal)
+    {
+        return HttpContextAuthenticatedUserAccessor.TryValidatePrincipal(
+                   principal,
+                   out _,
+                   out int? companyId,
+                   out var role) &&
+               companyId is null &&
+               string.Equals(role, AppRoles.SuperAdmin, StringComparison.Ordinal);
     }
 }
 

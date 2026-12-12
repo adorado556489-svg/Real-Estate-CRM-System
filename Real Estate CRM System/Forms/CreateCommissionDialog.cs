@@ -1,7 +1,8 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -98,6 +99,7 @@ public sealed class CreateCommissionDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbDeal, this);
         _cmbDeal.SelectedIndexChanged += async (_, _) => await LoadPreviewForSelectionAsync();
 
         _previewCard = new CardPanel
@@ -238,26 +240,8 @@ public sealed class CreateCommissionDialog : Form
                 _cmbDeal.Bounds = new Rectangle(pad, y, w, this.Px(32));
                 y = _cmbDeal.Bottom + this.Px(12);
 
-                int inset = this.Px(Theme.Metrics.CardInset);
-                int headerH = this.Px(Theme.Metrics.CardHeader);
-                int innerW = Math.Max(this.Px(200), w - inset * 2);
-                int keyW = this.Px(188);
-                int valW = Math.Max(this.Px(120), innerW - keyW - this.Px(10));
-                var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-                var valFont = Theme.GetFont(ThemeFont.Body, this);
-
-                int py = headerH;
-                foreach (var (kl, vl) in _previewRows)
-                {
-                    kl.Font = keyFont;
-                    vl.Font = valFont;
-                    int rowH = LeadDialogHelper.MeasureHeight(this, vl.Text, valFont, valW, this.Px(24), 4);
-                    kl.Bounds = new Rectangle(inset, py, keyW, rowH);
-                    vl.Bounds = new Rectangle(inset + keyW + this.Px(10), py, valW, rowH);
-                    py += rowH + this.Px(4);
-                }
-
-                _previewCard.Bounds = new Rectangle(pad, y, w, py + this.Px(Theme.Metrics.CardBottomInset));
+                int previewCardH = GridStyler.LayoutKeyValueRows(this, _previewRows, w, keyColLogicalWidth: 188, rowGapLogical: 4);
+                _previewCard.Bounds = new Rectangle(pad, y, w, previewCardH);
                 y = _previewCard.Bottom + this.Px(12);
 
                 _lblNotes.Font = Theme.GetFont(ThemeFont.SmallSemibold, this);
@@ -278,16 +262,29 @@ public sealed class CreateCommissionDialog : Form
 
                 return y + pad - this.Px(4);
             },
-            footerHeight,
+            () => GridStyler.LayoutDialogFooter(
+                this,
+                [_btnRefreshPreview],
+                [_btnCancel, _btnCreate],
+                pad,
+                _shell.FooterPanel.Height > 0 ? _shell.FooterPanel.Height - footerPadY : btnH + footerPadY,
+                Math.Max(this.Px(300), _shell.FooterPanel.ClientSize.Width > 0 ? _shell.FooterPanel.ClientSize.Width - pad * 2 : this.Px(500)),
+                buttonLogicalHeight: 38,
+                buttonGapLogical: 8,
+                minLogicalWidth: 92) + footerPadY,
             footerWidth =>
             {
                 int w = Math.Max(this.Px(300), footerWidth - pad * 2);
-                int refreshW = GridStyler.MeasureButtonWidth(this, _btnRefreshPreview, 132);
-                int createW = GridStyler.MeasureButtonWidth(this, _btnCreate, 152);
-                int cancelW = GridStyler.MeasureButtonWidth(this, _btnCancel, 92);
-                _btnCreate.Bounds = new Rectangle(pad + w - createW, footerPadY, createW, btnH);
-                _btnCancel.Bounds = new Rectangle(_btnCreate.Left - this.Px(8) - cancelW, footerPadY, cancelW, btnH);
-                _btnRefreshPreview.Bounds = new Rectangle(pad, footerPadY, refreshW, btnH);
+                GridStyler.LayoutDialogFooter(
+                    this,
+                    [_btnRefreshPreview],
+                    [_btnCancel, _btnCreate],
+                    pad,
+                    footerPadY + btnH,
+                    w,
+                    buttonLogicalHeight: 38,
+                    buttonGapLogical: 8,
+                    minLogicalWidth: 92);
             });
     }
 

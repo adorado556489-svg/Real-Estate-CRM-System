@@ -1,8 +1,6 @@
-using System.Data;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -13,53 +11,10 @@ namespace RealEstate.api.Endpoints;
 
 public static class CustomerInteractionEndpoints
 {
-    private const int MaxSerializableRetries = 3;
-    private const int SqlDeadlockErrorNumber = 1205;
-
-    // Client-editable fields for recording a new customer interaction.
-    // Server-controlled fields (CustomerInteractionId, LeadId, CreatedAt) are excluded.
-    public sealed class CreateCustomerInteractionRequest
-    {
-        public string? InteractionType { get; set; }
-
-        public DateTime? InteractionDate { get; set; }
-
-        public string? Subject { get; set; }
-
-        public string? Notes { get; set; }
-
-        public string? Outcome { get; set; }
-
-        public string? RecordedByUserId { get; set; }
-    }
-
-    // Client-editable fields for updating an existing customer interaction.
-    // Server-controlled/immutable fields (CustomerInteractionId, LeadId, RecordedByUserId, CreatedAt) are excluded.
-    public sealed class UpdateCustomerInteractionRequest
-    {
-        public string? InteractionType { get; set; }
-
-        public DateTime? InteractionDate { get; set; }
-
-        public string? Subject { get; set; }
-
-        public string? Notes { get; set; }
-
-        public string? Outcome { get; set; }
-    }
-
-    public sealed class CustomerInteractionResponse
-    {
-        public required int CustomerInteractionId { get; init; }
-        public required int LeadId { get; init; }
-        public required string InteractionType { get; init; }
-        public required DateTime InteractionDate { get; init; }
-        public string? Subject { get; init; }
-        public required string Notes { get; init; }
-        public string? Outcome { get; init; }
-        public string? RecordedByUserId { get; init; }
-        public required DateTime CreatedAt { get; init; }
-    }
+    private static readonly SerializableTransactionOptions SerializableTransactionConfig =
+        SerializableTransactionOptions.ForEntity("customer interaction");
+    private const string AgentOnlyForbiddenMessage = "Forbidden: only Agents can create, update, or delete customer interactions.";
+    private const string AgentEligibilityPurpose = "customer interaction operations";
 
     private sealed class ValidatedInteractionInput
     {
@@ -90,7 +45,7 @@ public static class CustomerInteractionEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -113,7 +68,7 @@ public static class CustomerInteractionEndpoints
             if (suppliedRecorderId is not null &&
                 !string.Equals(suppliedRecorderId, currentUser.UserId, StringComparison.Ordinal))
             {
-                return Forbidden("RecordedByUserId cannot differ from the authenticated Agent's user ID.");
+                return CompanyAgentAccessHelper.Forbidden("RecordedByUserId cannot differ from the authenticated Agent's user ID.");
             }
 
             var recordedByUserId = currentUser.UserId!;
@@ -133,10 +88,11 @@ public static class CustomerInteractionEndpoints
                 return Results.BadRequest(new { message = "Validation failed.", errors });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 recordedByUserId,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -154,7 +110,7 @@ public static class CustomerInteractionEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateActiveLeadAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -205,7 +161,7 @@ public static class CustomerInteractionEndpoints
                     $"/companies/{companyId}/databases/{companyDatabaseId}/leads/{leadId}/interactions/{interaction.CustomerInteractionId}",
                     ToResponse(interaction)
                 );
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 2. List interactions belonging to a specific lead (Admin: read-only all; Agent: own assigned lead only)
@@ -217,7 +173,7 @@ public static class CustomerInteractionEndpoints
             ITenantDbContextFactory tenantDbContextFactory,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyCompanyMemberAccess(currentUser, companyId);
             if (accessError is not null)
             {
                 return accessError;
@@ -267,7 +223,7 @@ public static class CustomerInteractionEndpoints
             ITenantDbContextFactory tenantDbContextFactory,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyCompanyMemberAccess(currentUser, companyId);
             if (accessError is not null)
             {
                 return accessError;
@@ -327,7 +283,7 @@ public static class CustomerInteractionEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -362,10 +318,11 @@ public static class CustomerInteractionEndpoints
                 return Results.BadRequest(new { message = "Validation failed.", errors });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 currentUser.UserId!,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -383,7 +340,7 @@ public static class CustomerInteractionEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateActiveLeadAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -446,7 +403,7 @@ public static class CustomerInteractionEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.Ok(ToResponse(interaction));
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 5. Delete a customer interaction (Agent only; parent lead must belong to authenticated Agent)
@@ -461,7 +418,7 @@ public static class CustomerInteractionEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -475,10 +432,11 @@ public static class CustomerInteractionEndpoints
                 });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 currentUser.UserId!,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -496,7 +454,7 @@ public static class CustomerInteractionEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateActiveLeadAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -545,55 +503,11 @@ public static class CustomerInteractionEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.NoContent();
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         return app;
     }
-
-    private static IResult? VerifyCompanyMemberAccess(
-        IAuthenticatedUserAccessor currentUser,
-        int routeCompanyId)
-    {
-        if (currentUser is null ||
-            !currentUser.IsAuthenticated ||
-            string.IsNullOrWhiteSpace(currentUser.UserId) ||
-            !currentUser.CompanyId.HasValue ||
-            (!currentUser.IsAdmin && !currentUser.IsAgent))
-        {
-            return Results.Unauthorized();
-        }
-
-        if (currentUser.CompanyId.Value != routeCompanyId)
-        {
-            return Forbidden("Forbidden: you do not have permission to access resources belonging to another company.");
-        }
-
-        return null;
-    }
-
-    private static IResult? VerifyAgentAccess(
-        IAuthenticatedUserAccessor currentUser,
-        int routeCompanyId)
-    {
-        var memberError = VerifyCompanyMemberAccess(currentUser, routeCompanyId);
-        if (memberError is not null)
-        {
-            return memberError;
-        }
-
-        if (!currentUser.IsAgent)
-        {
-            return Forbidden("Forbidden: only Agents can create, update, or delete customer interactions.");
-        }
-
-        return null;
-    }
-
-    private static IResult Forbidden(string message) =>
-        Results.Json(
-            new { message },
-            statusCode: StatusCodes.Status403Forbidden);
 
     // Interactions are allowed for both Buyer and Seller leads as long as the lead exists and is active.
     private static async Task<IResult?> ValidateActiveLeadAsync(
@@ -625,7 +539,7 @@ public static class CustomerInteractionEndpoints
         if (currentUser.IsAgent &&
             !string.Equals(lead.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
         {
-            return Forbidden("Forbidden: you can only access customer interactions for leads assigned to you.");
+            return CompanyAgentAccessHelper.Forbidden("Forbidden: you can only access customer interactions for leads assigned to you.");
         }
 
         if (forWrite &&
@@ -640,143 +554,6 @@ public static class CustomerInteractionEndpoints
 
         return null;
     }
-
-    // Verifies that the target MasterCRM user exists, belongs to the specified company,
-    // is active, is not currently locked out, and holds the Agent role.
-    private static async Task<IResult?> ValidateAgentEligibilityAsync(
-        MasterCRMdbContext masterDb,
-        int companyId,
-        string agentUserId,
-        CancellationToken cancellationToken)
-    {
-        var normalizedAgentRole = AppRoles.Agent.ToUpperInvariant();
-
-        var user = await masterDb.Users
-            .AsNoTracking()
-            .Where(u => u.Id == agentUserId)
-            .Select(u => new
-            {
-                u.Id,
-                u.CompanyId,
-                u.IsActive,
-                u.LockoutEnabled,
-                u.LockoutEnd,
-                HasAgentRole = masterDb.UserRoles.Any(ur =>
-                    ur.UserId == u.Id &&
-                    masterDb.Roles.Any(r =>
-                        r.Id == ur.RoleId &&
-                        (r.NormalizedName == normalizedAgentRole || r.Name == AppRoles.Agent)))
-            })
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (user is null)
-        {
-            return Results.NotFound(new
-            {
-                message = $"Agent user with ID '{agentUserId}' does not exist."
-            });
-        }
-
-        if (user.CompanyId != companyId)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' does not belong to Company {companyId} and is not eligible for customer interaction operations."
-            });
-        }
-
-        if (!user.IsActive)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' is inactive and is not eligible for customer interaction operations."
-            });
-        }
-
-        if (user.LockoutEnabled && user.LockoutEnd.HasValue && user.LockoutEnd.Value > DateTimeOffset.UtcNow)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' is currently locked out and is not eligible for customer interaction operations."
-            });
-        }
-
-        if (!user.HasAgentRole)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' does not have the '{AppRoles.Agent}' role and is not eligible for customer interaction operations."
-            });
-        }
-
-        return null;
-    }
-
-    private static async Task<IResult> ExecuteSerializableAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            try
-            {
-                await using var transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "Concurrency conflict: another concurrent update modified the customer interaction or related records. Please retry."
-                    });
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Concurrency conflict: the customer interaction was modified concurrently."
-                });
-            }
-            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Unable to save the customer interaction update due to a database constraint conflict."
-                });
-            }
-        }
-
-        return Results.Conflict(new
-        {
-            message = "Concurrency conflict: unable to complete the customer interaction update due to concurrent modifications."
-        });
-    }
-
-    private static bool IsTransientSerializationDeadlock(Exception ex) =>
-        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
-        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
-
-    private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
 
     private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(
         ITenantDbContextFactory tenantDbContextFactory,
@@ -799,7 +576,7 @@ public static class CustomerInteractionEndpoints
         }
         catch (TenantAccessForbiddenException)
         {
-            return (null, Forbidden("Forbidden: you do not have permission to access resources belonging to another company."));
+            return (null, CompanyAgentAccessHelper.Forbidden("Forbidden: you do not have permission to access resources belonging to another company."));
         }
         catch (InvalidOperationException ex) when (ex.Message.StartsWith("No active tenant database registration", StringComparison.Ordinal))
         {

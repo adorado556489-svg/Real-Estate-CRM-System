@@ -47,6 +47,12 @@ namespace RealEstate.domain.entities
         public const string Payment = "Payment";
         public const string CommissionRule = "CommissionRule";
         public const string Commission = "Commission";
+        public const string CustomerDocument = "CustomerDocument";
+        public const string LoyaltyTierConfig = "LoyaltyTierConfig";
+        public const string CustomerLoyalty = "CustomerLoyalty";
+        public const string LoyaltyTierBenefit = "LoyaltyTierBenefit";
+        public const string Promotion = "Promotion";
+        public const string CustomerBenefitRedemption = "CustomerBenefitRedemption";
 
         public static readonly string[] All =
         {
@@ -62,7 +68,13 @@ namespace RealEstate.domain.entities
             Offer,
             Payment,
             CommissionRule,
-            Commission
+            Commission,
+            CustomerDocument,
+            LoyaltyTierConfig,
+            CustomerLoyalty,
+            LoyaltyTierBenefit,
+            Promotion,
+            CustomerBenefitRedemption
         };
     }
 
@@ -91,6 +103,7 @@ namespace RealEstate.domain.entities
         public const string LeadArchived = "LeadArchived";
         public const string LeadRestored = "LeadRestored";
         public const string LeadConverted = "LeadConverted";
+        public const string LeadReferralUpdated = "LeadReferralUpdated";
 
         public const string BuyerInquiryCreated = "BuyerInquiryCreated";
         public const string BuyerInquiryUpdated = "BuyerInquiryUpdated";
@@ -150,6 +163,36 @@ namespace RealEstate.domain.entities
         public const string CommissionMarkedPaid = "CommissionMarkedPaid";
         public const string CommissionCancelled = "CommissionCancelled";
 
+        public const string CustomerDocumentSubmitted = "CustomerDocumentSubmitted";
+        public const string CustomerDocumentReplaced = "CustomerDocumentReplaced";
+        public const string CustomerDocumentApproved = "CustomerDocumentApproved";
+        public const string CustomerDocumentRejected = "CustomerDocumentRejected";
+        public const string CustomerDocumentReplacementRequested = "CustomerDocumentReplacementRequested";
+        public const string CustomerDocumentDisposed = "CustomerDocumentDisposed";
+
+        public const string LoyaltyTierConfigUpdated = "LoyaltyTierConfigUpdated";
+        public const string LoyaltyTiersInitialized = "LoyaltyTiersInitialized";
+        public const string LoyaltyTierChanged = "LoyaltyTierChanged";
+        public const string LoyaltyBulkRecalculated = "LoyaltyBulkRecalculated";
+        public const string LoyaltyCustomerRecalculated = "LoyaltyCustomerRecalculated";
+        public const string LoyaltyRecalculationQueueRetried = "LoyaltyRecalculationQueueRetried";
+
+        public const string LoyaltyBenefitCreated = "LoyaltyBenefitCreated";
+        public const string LoyaltyBenefitUpdated = "LoyaltyBenefitUpdated";
+        public const string LoyaltyBenefitActivated = "LoyaltyBenefitActivated";
+        public const string LoyaltyBenefitDeactivated = "LoyaltyBenefitDeactivated";
+
+        public const string PromotionCreated = "PromotionCreated";
+        public const string PromotionUpdated = "PromotionUpdated";
+        public const string PromotionActivated = "PromotionActivated";
+        public const string PromotionPaused = "PromotionPaused";
+        public const string PromotionEnded = "PromotionEnded";
+        public const string PromotionArchived = "PromotionArchived";
+
+        public const string BenefitRedemptionRecorded = "BenefitRedemptionRecorded";
+        public const string BenefitRedemptionFulfilled = "BenefitRedemptionFulfilled";
+        public const string BenefitRedemptionVoided = "BenefitRedemptionVoided";
+
         public static readonly string[] All =
         {
             UserCreated,
@@ -173,6 +216,7 @@ namespace RealEstate.domain.entities
             LeadArchived,
             LeadRestored,
             LeadConverted,
+            LeadReferralUpdated,
             BuyerInquiryCreated,
             BuyerInquiryUpdated,
             BuyerInquiryDeleted,
@@ -220,7 +264,32 @@ namespace RealEstate.domain.entities
             CommissionCreated,
             CommissionApproved,
             CommissionMarkedPaid,
-            CommissionCancelled
+            CommissionCancelled,
+            CustomerDocumentSubmitted,
+            CustomerDocumentReplaced,
+            CustomerDocumentApproved,
+            CustomerDocumentRejected,
+            CustomerDocumentReplacementRequested,
+            CustomerDocumentDisposed,
+            LoyaltyTierConfigUpdated,
+            LoyaltyTiersInitialized,
+            LoyaltyTierChanged,
+            LoyaltyBulkRecalculated,
+            LoyaltyCustomerRecalculated,
+            LoyaltyRecalculationQueueRetried,
+            LoyaltyBenefitCreated,
+            LoyaltyBenefitUpdated,
+            LoyaltyBenefitActivated,
+            LoyaltyBenefitDeactivated,
+            PromotionCreated,
+            PromotionUpdated,
+            PromotionActivated,
+            PromotionPaused,
+            PromotionEnded,
+            PromotionArchived,
+            BenefitRedemptionRecorded,
+            BenefitRedemptionFulfilled,
+            BenefitRedemptionVoided
         };
     }
 }

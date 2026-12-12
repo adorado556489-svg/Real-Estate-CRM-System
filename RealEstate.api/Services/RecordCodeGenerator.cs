@@ -603,6 +603,30 @@ VALUES (@CompanyId, @ModulePrefix, @SequenceYear, @LastNumber, @UpdatedAtUtc);";
                 .Select(x => x.RuleCode)
                 .ToListAsync(cancellationToken),
 
+            RecordCodePrefixes.CustomerDocument => await tenantDb.CustomerDocuments
+                .AsNoTracking()
+                .Where(x => EF.Functions.Like(x.DocumentCode, likePattern))
+                .Select(x => x.DocumentCode)
+                .ToListAsync(cancellationToken),
+
+            RecordCodePrefixes.LoyaltyBenefit => await tenantDb.LoyaltyTierBenefits
+                .AsNoTracking()
+                .Where(x => EF.Functions.Like(x.BenefitCode, likePattern))
+                .Select(x => x.BenefitCode)
+                .ToListAsync(cancellationToken),
+
+            RecordCodePrefixes.Promotion => await tenantDb.Promotions
+                .AsNoTracking()
+                .Where(x => EF.Functions.Like(x.PromotionCode, likePattern))
+                .Select(x => x.PromotionCode)
+                .ToListAsync(cancellationToken),
+
+            RecordCodePrefixes.BenefitRedemption => await tenantDb.CustomerBenefitRedemptions
+                .AsNoTracking()
+                .Where(x => EF.Functions.Like(x.RedemptionCode, likePattern))
+                .Select(x => x.RedemptionCode)
+                .ToListAsync(cancellationToken),
+
             _ => throw new ArgumentOutOfRangeException(nameof(normalizedPrefix), normalizedPrefix, null)
         };
 

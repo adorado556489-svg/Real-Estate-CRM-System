@@ -23,7 +23,7 @@ public sealed class SidebarNavigationTests
             PageCatalog.All.Where(p => p.Section == PageCatalog.WorkspaceSection).Select(p => p.Page).ToArray());
 
         Assert.Equal(
-            [AppPage.Sales, AppPage.Payments, AppPage.Commissions, AppPage.Agents, AppPage.ArchivedRecords],
+            [AppPage.Sales, AppPage.Payments, AppPage.Commissions, AppPage.Loyalty, AppPage.Agents, AppPage.DocumentReview, AppPage.ArchivedRecords],
             PageCatalog.All.Where(p => p.Section == PageCatalog.ManagementSection).Select(p => p.Page).ToArray());
 
         Assert.Equal(
@@ -44,17 +44,26 @@ public sealed class SidebarNavigationTests
 
         Assert.Equal(PageCatalog.All.Count, adminPages.Length);
         Assert.Contains(AppPage.Agents, adminPages);
+        Assert.Contains(AppPage.DocumentReview, adminPages);
         Assert.Contains(AppPage.AuditLogs, adminPages);
         Assert.True(PageCatalog.CanAccess(AppPage.Agents, "Admin"));
+        Assert.True(PageCatalog.CanAccess(AppPage.DocumentReview, "Admin"));
         Assert.True(PageCatalog.CanAccess(AppPage.AuditLogs, "Admin"));
 
         Assert.DoesNotContain(AppPage.Agents, agentPages);
+        Assert.DoesNotContain(AppPage.DocumentReview, agentPages);
         Assert.DoesNotContain(AppPage.AuditLogs, agentPages);
         Assert.False(PageCatalog.CanAccess(AppPage.Agents, "Agent"));
+        Assert.False(PageCatalog.CanAccess(AppPage.DocumentReview, "Agent"));
         Assert.False(PageCatalog.CanAccess(AppPage.AuditLogs, "Agent"));
 
+        Assert.Contains(AppPage.Loyalty, agentPages);
         Assert.Contains(AppPage.Reports, agentPages);
         Assert.Contains(AppPage.Settings, agentPages);
+        Assert.True(PageCatalog.CanAccess(AppPage.Loyalty, "Admin"));
+        Assert.True(PageCatalog.CanAccess(AppPage.Loyalty, "Agent"));
+        Assert.False(PageCatalog.CanAccess(AppPage.Loyalty, "SuperAdmin"));
+        Assert.Empty(PageCatalog.GetForRole("SuperAdmin"));
         Assert.True(PageCatalog.CanAccess(AppPage.Reports, "Agent"));
         Assert.True(PageCatalog.CanAccess(AppPage.Settings, "Agent"));
     }

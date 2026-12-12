@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Styling;
 
 namespace RealEstate.desktop.Controls;
@@ -325,22 +325,34 @@ internal sealed class DoughnutChart : Control
             }
         }
 
-        // Center total counter + caption
-        int innerDiam = (int)(_innerRadius * 1.85f);
-        var centerTextRect = new Rectangle(
-            (int)(centerX - innerDiam / 2f),
-            (int)(centerY - this.Px(20)),
-            innerDiam,
-            this.Px(26));
-        var centerCapRect = new Rectangle(
-            (int)(centerX - innerDiam / 2f),
-            (int)(centerY + this.Px(5)),
-            innerDiam,
-            this.Px(16));
-
+        // Center total counter + caption (step down metric font if inner diameter is narrow)
+        int innerDiam = Math.Max(this.Px(36), (int)(_innerRadius * 1.85f));
         string totalText = totalValue.ToString("N0", Formatters.Culture);
-        TextDraw.Draw(g, totalText, centerNumFont, centerTextRect, Theme.TextPrimary, TextDraw.CenterMiddle);
-        TextDraw.Draw(g, _centerCaption, microFont, centerCapRect, Theme.TextSecondary, TextDraw.CenterMiddle);
+        Font pickedNumFont = centerNumFont;
+        foreach (var role in new[] { ThemeFont.KpiValue, ThemeFont.ChartHeadline, ThemeFont.CardTitle, ThemeFont.BodySemibold, ThemeFont.SmallSemibold })
+        {
+            var candidate = Theme.GetFont(role, this);
+            var sz = TextDraw.Measure(g, totalText, candidate);
+            if (sz.Width <= innerDiam - this.Px(6) && sz.Height + this.Px(18) <= innerDiam)
+            {
+                pickedNumFont = candidate;
+                break;
+            }
+
+            pickedNumFont = candidate;
+        }
+
+        int numH = Math.Max(this.Px(20), TextDraw.Measure(g, totalText, pickedNumFont).Height + this.Px(2));
+        int capH = Math.Max(this.Px(14), TextDraw.Measure(g, _centerCaption, microFont).Height + this.Px(2));
+        int groupH = numH + capH;
+        int groupTop = (int)(centerY - groupH / 2f);
+        int textW = Math.Max(this.Px(24), innerDiam - this.Px(4));
+        int textLeft = (int)(centerX - textW / 2f);
+        var centerTextRect = new Rectangle(textLeft, groupTop, textW, numH);
+        var centerCapRect = new Rectangle(textLeft, groupTop + numH, textW, capH);
+
+        TextDraw.Draw(g, totalText, pickedNumFont, centerTextRect, Theme.TextPrimary, TextDraw.CenterMiddleEllipsis);
+        TextDraw.Draw(g, _centerCaption, microFont, centerCapRect, Theme.TextSecondary, TextDraw.CenterMiddleEllipsis);
 
         // Legend rows with status dot, name, count, and share %
         int legendRowH = sideBySide ? this.Px(28) : this.Px(26);
@@ -385,7 +397,7 @@ internal sealed class DoughnutChart : Control
             var metricRect = new Rectangle(rowRect.Right - metricW - this.Px(4), rowRect.Y, metricW, rowRect.Height);
 
             int labelX = dotX + dotSize + this.Px(8);
-            int labelW = Math.Max(this.Px(40), metricRect.Left - labelX - this.Px(6));
+            int labelW = Math.Max(0, metricRect.Left - labelX - this.Px(6));
             var labelRect = new Rectangle(labelX, rowRect.Y, labelW, rowRect.Height);
 
             int shareColW = Math.Min(metricRect.Width, shareSize.Width + this.Px(2));
@@ -512,6 +524,6 @@ internal sealed class DoughnutChart : Control
             g.DrawPath(pen, path);
         }
 
-        TextDraw.Draw(g, text, font, bounds, Theme.TextPrimary, TextDraw.CenterMiddle);
+        TextDraw.Draw(g, text, font, bounds, Theme.TextPrimary, TextDraw.CenterMiddleEllipsis);
     }
 }

@@ -19,6 +19,10 @@ namespace RealEstate.domain.entities
         public const string Commission = "COMM";
         public const string Customer = "CUST";
         public const string CommissionRule = "RULE";
+        public const string CustomerDocument = "DOC";
+        public const string LoyaltyBenefit = "BEN";
+        public const string Promotion = "PRM";
+        public const string BenefitRedemption = "RDM";
 
         public static readonly IReadOnlyList<string> All =
         [
@@ -33,6 +37,10 @@ namespace RealEstate.domain.entities
             Commission,
             Customer,
             CommissionRule,
+            CustomerDocument,
+            LoyaltyBenefit,
+            Promotion,
+            BenefitRedemption,
         ];
 
         private static readonly HashSet<string> CanonicalSet = new(All, StringComparer.OrdinalIgnoreCase);

@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Globalization;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Styling;
 
 namespace RealEstate.desktop.Controls;
@@ -127,21 +127,23 @@ public sealed class AppointmentRow : InteractiveControl
         }
 
         TextDraw.Draw(g, _start.Day.ToString(CultureInfo.InvariantCulture), Theme.GetFont(ThemeFont.DateDay, this),
-            new Rectangle(tile.X, tile.Y + this.Px(4), tile.Width, this.Px(24)),
+            new Rectangle(tile.X, tile.Y + this.Px(3), tile.Width, this.Px(25)),
             _emphasize ? Theme.BrandBlue : Theme.TextPrimary, TextDraw.CenterMiddle);
         TextDraw.Draw(g, Theme.Track(Formatters.MonthShort(_start).ToUpperInvariant()), Theme.GetFont(ThemeFont.SmallSemibold, this),
-            new Rectangle(tile.X, tile.Y + this.Px(27), tile.Width, this.Px(16)),
+            new Rectangle(tile.X, tile.Y + this.Px(29), tile.Width, this.Px(15)),
             _emphasize ? Theme.BrandBlueHover : Theme.TextMuted, TextDraw.CenterMiddle);
 
+        int textLeft = tile.Right + this.Px(12);
         int right = Width - pad - this.Px(4);
         string time = Formatters.Time(_start);
         var timeFont = Theme.GetFont(ThemeFont.BodySemibold, this);
         var timeSize = TextDraw.Measure(g, time, timeFont);
-        TextDraw.Draw(g, time, timeFont, new Rectangle(right - timeSize.Width, 0, timeSize.Width + this.Px(2), Height),
-            Theme.TextPrimary, TextDraw.LeftMiddle);
+        int timeWidth = Math.Min(timeSize.Width + this.Px(2), Math.Max(this.Px(44), (right - textLeft) / 2));
+        int timeLeft = Math.Max(textLeft, right - timeWidth);
+        TextDraw.Draw(g, time, timeFont, new Rectangle(timeLeft, 0, timeWidth, Height),
+            Theme.TextPrimary, TextDraw.RightMiddle);
 
-        int textLeft = tile.Right + this.Px(12);
-        int textWidth = Math.Max(0, right - timeSize.Width - this.Px(16) - textLeft);
+        int textWidth = Math.Max(0, timeLeft - this.Px(12) - textLeft);
         var clientFont = Theme.GetFont(ThemeFont.BodySemibold, this);
         var detailFont = Theme.GetFont(ThemeFont.Small, this);
         var clientBounds = new Rectangle(textLeft, this.Px(13), textWidth, this.Px(22));

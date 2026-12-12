@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using RealEstate.desktop.Models;
 
 namespace RealEstate.desktop.Services;
 
@@ -56,6 +57,18 @@ public sealed class CrmApiClient : IDisposable
         };
 
         _http = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+        };
+    }
+
+    internal CrmApiClient(ApiConnectionSettings settings, UserSession session, HttpMessageHandler messageHandler)
+    {
+        Settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        Session = session ?? throw new ArgumentNullException(nameof(session));
+        ArgumentNullException.ThrowIfNull(messageHandler);
+
+        _http = new HttpClient(messageHandler, disposeHandler: true)
         {
             Timeout = TimeSpan.FromSeconds(15),
         };
@@ -471,6 +484,209 @@ public sealed class CrmApiClient : IDisposable
             },
             isAnonymous: false,
             cancellationToken);
+    }
+
+    // -----------------------------------------------------------------------
+    // Platform Administration (SuperAdmin only)
+    // -----------------------------------------------------------------------
+    public Task<PlatformCompaniesResponseDto> GetPlatformCompaniesAsync(
+        string? status = null,
+        string? search = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureSuperAdminSession();
+
+        string path = AppendQueryParameters(
+            "platform/companies",
+            ("status", string.IsNullOrWhiteSpace(status) ? null : status.Trim()),
+            ("search", string.IsNullOrWhiteSpace(search) ? null : search.Trim()));
+
+        return SendAsync<PlatformCompaniesResponseDto>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    public Task<PlatformCompanyDetailDto> GetPlatformCompanyDetailAsync(
+        int companyId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureSuperAdminSession();
+
+        if (companyId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(companyId), "CompanyId must be a positive integer.");
+        }
+
+        return SendAsync<PlatformCompanyDetailDto>(
+            HttpMethod.Get,
+            $"platform/companies/{companyId}",
+            body: null,
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    public Task<PlatformCompanyDetailDto> RegisterCompanyAsync(
+        RegisterCompanyRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        EnsureSuperAdminSession();
+
+        return SendAsync<PlatformCompanyDetailDto>(
+            HttpMethod.Post,
+            "platform/companies",
+            body: request,
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    public Task<PlatformCompanyDetailDto> ActivateCompanyAsync(
+        int companyId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureSuperAdminSession();
+
+        if (companyId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(companyId), "CompanyId must be a positive integer.");
+        }
+
+        return SendAsync<PlatformCompanyDetailDto>(
+            HttpMethod.Patch,
+            $"platform/companies/{companyId}/activate",
+            body: null,
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    public Task<PlatformCompanyDetailDto> DeactivateCompanyAsync(
+        int companyId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureSuperAdminSession();
+
+        if (companyId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(companyId), "CompanyId must be a positive integer.");
+        }
+
+        return SendAsync<PlatformCompanyDetailDto>(
+            HttpMethod.Patch,
+            $"platform/companies/{companyId}/deactivate",
+            body: null,
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    public Task<PlatformCompanyDetailDto> RegisterCompanyDatabaseAsync(
+        int companyId,
+        RegisterCompanyDatabaseRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        EnsureSuperAdminSession();
+
+        if (companyId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(companyId), "CompanyId must be a positive integer.");
+        }
+
+        return SendAsync<PlatformCompanyDetailDto>(
+            HttpMethod.Post,
+            $"platform/companies/{companyId}/databases",
+            body: request,
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    public Task<PlatformCompanyDetailDto> UpdateCompanyDatabaseStatusAsync(
+        int companyId,
+        int companyDatabaseId,
+        bool isActive,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureSuperAdminSession();
+
+        if (companyId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(companyId), "CompanyId must be a positive integer.");
+        }
+
+        if (companyDatabaseId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(companyDatabaseId), "CompanyDatabaseId must be a positive integer.");
+        }
+
+        return SendAsync<PlatformCompanyDetailDto>(
+            HttpMethod.Patch,
+            $"platform/companies/{companyId}/databases/{companyDatabaseId}/status",
+            body: new UpdateCompanyDatabaseStatusRequestDto { IsActive = isActive },
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    public Task<PlatformDatabaseConnectionTestResponseDto> TestPlatformDatabaseConnectionAsync(
+        int companyId,
+        int companyDatabaseId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureSuperAdminSession();
+
+        if (companyId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(companyId), "CompanyId must be a positive integer.");
+        }
+
+        if (companyDatabaseId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(companyDatabaseId), "CompanyDatabaseId must be a positive integer.");
+        }
+
+        return SendAsync<PlatformDatabaseConnectionTestResponseDto>(
+            HttpMethod.Post,
+            $"platform/companies/{companyId}/databases/{companyDatabaseId}/test-connection",
+            body: null,
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    public Task<PlatformAuditLogListResponseDto> GetPlatformAuditLogsAsync(
+        PlatformAuditLogsQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureSuperAdminSession();
+
+        var q = query ?? new PlatformAuditLogsQuery();
+        string? dateFrom = q.DateFrom?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        string? dateTo = q.DateTo?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        string path = AppendQueryParameters(
+            "platform/audit-logs",
+            ("page", q.Page.ToString(CultureInfo.InvariantCulture)),
+            ("pageSize", q.PageSize.ToString(CultureInfo.InvariantCulture)),
+            ("companyId", q.CompanyId.HasValue && q.CompanyId.Value > 0 ? q.CompanyId.Value.ToString(CultureInfo.InvariantCulture) : null),
+            ("action", string.IsNullOrWhiteSpace(q.Action) ? null : q.Action.Trim()),
+            ("dateFrom", dateFrom),
+            ("dateTo", dateTo),
+            ("search", string.IsNullOrWhiteSpace(q.Search) ? null : q.Search.Trim()));
+
+        return SendAsync<PlatformAuditLogListResponseDto>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            isAnonymous: false,
+            cancellationToken);
+    }
+
+    private void EnsureSuperAdminSession()
+    {
+        if (!Session.IsAuthenticated || !Session.IsSuperAdmin)
+        {
+            throw new ApiClientException("SuperAdmin authentication is required.", statusCode: 403);
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1287,6 +1503,769 @@ public sealed class CrmApiClient : IDisposable
             body: null,
             cancellationToken);
 
+    // -----------------------------------------------------------------------
+    // Customer Documents & Verification
+    // -----------------------------------------------------------------------
+    public Task<CustomerDocumentChecklistResponseDto> GetLeadDocumentsAsync(
+        int leadId,
+        int? propertyId = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (leadId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(leadId), "LeadId must be a positive integer.");
+        }
+
+        string path = AppendQueryParameters(
+            AuthenticatedTenantRoute($"leads/{leadId}/documents"),
+            ("propertyId", propertyId.HasValue && propertyId.Value > 0 ? propertyId.Value.ToString(CultureInfo.InvariantCulture) : null));
+
+        return SendAsync<CustomerDocumentChecklistResponseDto>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            cancellationToken);
+    }
+
+    public async Task<CustomerDocumentDetailResponseDto> UploadLeadDocumentAsync(
+        int leadId,
+        string filePath,
+        string documentType,
+        int? propertyId = null,
+        DateOnly? expirationDate = null,
+        string? submissionNotes = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureAgentTenantSession();
+        if (leadId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(leadId), "LeadId must be a positive integer.");
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(documentType);
+
+        byte[] fileBytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
+        string fileName = Path.GetFileName(filePath);
+        string mimeType = ResolveDocumentMimeType(fileName);
+
+        return await SendMultipartAsync<CustomerDocumentDetailResponseDto>(
+            HttpMethod.Post,
+            AuthenticatedTenantRoute($"leads/{leadId}/documents"),
+            () => BuildDocumentMultipartContent(
+                fileBytes,
+                fileName,
+                mimeType,
+                documentType.Trim(),
+                propertyId,
+                expirationDate,
+                submissionNotes),
+            cancellationToken);
+    }
+
+    public async Task<CustomerDocumentDetailResponseDto> ReplaceLeadDocumentAsync(
+        int leadId,
+        int documentId,
+        string filePath,
+        DateOnly? expirationDate = null,
+        string? submissionNotes = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureAgentTenantSession();
+        if (leadId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(leadId), "LeadId must be a positive integer.");
+        }
+
+        if (documentId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(documentId), "DocumentId must be a positive integer.");
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(filePath);
+
+        byte[] fileBytes = await File.ReadAllBytesAsync(filePath, cancellationToken);
+        string fileName = Path.GetFileName(filePath);
+        string mimeType = ResolveDocumentMimeType(fileName);
+
+        return await SendMultipartAsync<CustomerDocumentDetailResponseDto>(
+            HttpMethod.Put,
+            AuthenticatedTenantRoute($"leads/{leadId}/documents/{documentId}/replace"),
+            () => BuildDocumentMultipartContent(
+                fileBytes,
+                fileName,
+                mimeType,
+                documentType: null,
+                propertyId: null,
+                expirationDate,
+                submissionNotes),
+            cancellationToken);
+    }
+
+    public Task<CustomerDocumentChecklistResponseDto> GetCustomerDocumentsAsync(
+        int customerId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (customerId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(customerId), "CustomerId must be a positive integer.");
+        }
+
+        return SendAsync<CustomerDocumentChecklistResponseDto>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute($"customers/{customerId}/documents"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<PropertyDocumentChecklistResponseDto> GetPropertyDocumentsAsync(
+        int propertyId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (propertyId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(propertyId), "PropertyId must be a positive integer.");
+        }
+
+        return SendAsync<PropertyDocumentChecklistResponseDto>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute($"properties/{propertyId}/documents"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<DocumentReviewQueueResponseDto> GetDocumentReviewQueueAsync(
+        DocumentReviewQueueQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureAdminTenantSession();
+
+        var q = query ?? new DocumentReviewQueueQuery();
+        string path = AppendQueryParameters(
+            AuthenticatedTenantRoute("documents/review-queue"),
+            ("page", q.NormalizedPage.ToString(CultureInfo.InvariantCulture)),
+            ("pageSize", q.NormalizedPageSize.ToString(CultureInfo.InvariantCulture)),
+            ("status", string.IsNullOrWhiteSpace(q.Status) ? null : q.Status.Trim()),
+            ("leadType", string.IsNullOrWhiteSpace(q.LeadType) ? null : q.LeadType.Trim()),
+            ("documentType", string.IsNullOrWhiteSpace(q.DocumentType) ? null : q.DocumentType.Trim()),
+            ("assignedAgentUserId", string.IsNullOrWhiteSpace(q.AssignedAgentUserId) ? null : q.AssignedAgentUserId.Trim()),
+            ("search", string.IsNullOrWhiteSpace(q.Search) ? null : q.Search.Trim()));
+
+        return SendAsync<DocumentReviewQueueResponseDto>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<CustomerDocumentDetailResponseDto> GetDocumentDetailAsync(
+        int documentId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (documentId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(documentId), "DocumentId must be a positive integer.");
+        }
+
+        return SendAsync<CustomerDocumentDetailResponseDto>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute($"documents/{documentId}"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<DocumentContentDownloadResult> DownloadDocumentContentAsync(
+        int documentId,
+        bool download = false,
+        int? versionNumber = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (documentId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(documentId), "DocumentId must be a positive integer.");
+        }
+
+        string path = AppendQueryParameters(
+            AuthenticatedTenantRoute($"documents/{documentId}/content"),
+            ("download", download ? "true" : "false"),
+            ("version", versionNumber.HasValue && versionNumber.Value > 0 ? versionNumber.Value.ToString(CultureInfo.InvariantCulture) : null));
+
+        return DownloadBinaryAsync(path, cancellationToken);
+    }
+
+    public Task<CustomerDocumentDetailResponseDto> ApproveCustomerDocumentAsync(
+        int documentId,
+        int expectedVersionNumber,
+        string? reviewNotes = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureAdminTenantSession();
+        if (documentId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(documentId), "DocumentId must be a positive integer.");
+        }
+
+        return SendAsync<CustomerDocumentDetailResponseDto>(
+            HttpMethod.Patch,
+            AuthenticatedTenantRoute($"documents/{documentId}/approve"),
+            new ApproveCustomerDocumentRequestDto
+            {
+                ExpectedVersionNumber = expectedVersionNumber,
+                ReviewNotes = string.IsNullOrWhiteSpace(reviewNotes) ? null : reviewNotes.Trim(),
+            },
+            cancellationToken);
+    }
+
+    public Task<CustomerDocumentDetailResponseDto> RejectCustomerDocumentAsync(
+        int documentId,
+        int expectedVersionNumber,
+        string reason,
+        string? reviewNotes = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureAdminTenantSession();
+        if (documentId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(documentId), "DocumentId must be a positive integer.");
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+
+        return SendAsync<CustomerDocumentDetailResponseDto>(
+            HttpMethod.Patch,
+            AuthenticatedTenantRoute($"documents/{documentId}/reject"),
+            new RejectCustomerDocumentRequestDto
+            {
+                ExpectedVersionNumber = expectedVersionNumber,
+                Reason = reason.Trim(),
+                ReviewNotes = string.IsNullOrWhiteSpace(reviewNotes) ? null : reviewNotes.Trim(),
+            },
+            cancellationToken);
+    }
+
+    public Task<CustomerDocumentDetailResponseDto> RequestCustomerDocumentReplacementAsync(
+        int documentId,
+        int expectedVersionNumber,
+        string reason,
+        string? reviewNotes = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureAdminTenantSession();
+        if (documentId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(documentId), "DocumentId must be a positive integer.");
+        }
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+
+        return SendAsync<CustomerDocumentDetailResponseDto>(
+            HttpMethod.Patch,
+            AuthenticatedTenantRoute($"documents/{documentId}/request-replacement"),
+            new RequestDocumentReplacementRequestDto
+            {
+                ExpectedVersionNumber = expectedVersionNumber,
+                Reason = reason.Trim(),
+                ReviewNotes = string.IsNullOrWhiteSpace(reviewNotes) ? null : reviewNotes.Trim(),
+            },
+            cancellationToken);
+    }
+
+    // -----------------------------------------------------------------------
+    // Customer Loyalty, Benefits, Promotions, Redemptions & Lead Referrals
+    // -----------------------------------------------------------------------
+    public Task<List<LoyaltyTierConfigDto>> GetLoyaltyTiersAsync(CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        return SendAsync<List<LoyaltyTierConfigDto>>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute("loyalty/tiers"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<UpdateLoyaltyTierConfigResponseDto> UpdateLoyaltyTierAsync(
+        string tierCode,
+        UpdateLoyaltyTierConfigRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        ArgumentException.ThrowIfNullOrWhiteSpace(tierCode);
+        ArgumentNullException.ThrowIfNull(request);
+
+        return SendAsync<UpdateLoyaltyTierConfigResponseDto>(
+            HttpMethod.Put,
+            AuthenticatedTenantRoute($"loyalty/tiers/{Uri.EscapeDataString(tierCode.Trim())}"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<CustomerLoyaltySummaryResponseDto> GetLoyaltySummaryAsync(CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        return SendAsync<CustomerLoyaltySummaryResponseDto>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute("loyalty/summary"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<CustomerLoyaltyDetailResponseDto> GetCustomerLoyaltyDetailAsync(
+        int customerId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (customerId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(customerId), "CustomerId must be a positive integer.");
+        }
+
+        return SendAsync<CustomerLoyaltyDetailResponseDto>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute($"customers/{customerId}/loyalty"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<LoyaltyRecalculationResponseDto> RecalculateAllLoyaltyAsync(CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        return SendAsync<LoyaltyRecalculationResponseDto>(
+            HttpMethod.Post,
+            AuthenticatedTenantRoute("loyalty/recalculate"),
+            body: new { },
+            cancellationToken);
+    }
+
+    public Task<CustomerLoyaltyDetailResponseDto> RecalculateCustomerLoyaltyAsync(
+        int customerId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        if (customerId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(customerId), "CustomerId must be a positive integer.");
+        }
+
+        return SendAsync<CustomerLoyaltyDetailResponseDto>(
+            HttpMethod.Post,
+            AuthenticatedTenantRoute($"customers/{customerId}/loyalty/recalculate"),
+            body: new { },
+            cancellationToken);
+    }
+
+    public Task<List<LoyaltyTierBenefitDto>> GetLoyaltyBenefitsAsync(
+        LoyaltyBenefitQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        var q = query ?? new LoyaltyBenefitQuery();
+        bool includeInactive = q.IncludeInactive && Session.IsAdmin;
+        string path = AppendQueryParameters(
+            AuthenticatedTenantRoute("loyalty/benefits"),
+            ("tierCode", string.IsNullOrWhiteSpace(q.TierCode) ? null : q.TierCode.Trim()),
+            ("category", string.IsNullOrWhiteSpace(q.Category) ? null : q.Category.Trim()),
+            ("includeInactive", includeInactive ? "true" : null),
+            ("search", string.IsNullOrWhiteSpace(q.Search) ? null : q.Search.Trim()));
+
+        return SendAsync<List<LoyaltyTierBenefitDto>>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<LoyaltyTierBenefitDto> CreateLoyaltyBenefitAsync(
+        CreateLoyaltyTierBenefitRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<LoyaltyTierBenefitDto>(
+            HttpMethod.Post,
+            AuthenticatedTenantRoute("loyalty/benefits"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<LoyaltyTierBenefitDto> UpdateLoyaltyBenefitAsync(
+        int benefitId,
+        UpdateLoyaltyTierBenefitRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        if (benefitId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(benefitId), "BenefitId must be a positive integer.");
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<LoyaltyTierBenefitDto>(
+            HttpMethod.Put,
+            AuthenticatedTenantRoute($"loyalty/benefits/{benefitId}"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<LoyaltyTierBenefitDto> UpdateLoyaltyBenefitStatusAsync(
+        int benefitId,
+        UpdateLoyaltyTierBenefitStatusRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        if (benefitId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(benefitId), "BenefitId must be a positive integer.");
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<LoyaltyTierBenefitDto>(
+            HttpMethod.Patch,
+            AuthenticatedTenantRoute($"loyalty/benefits/{benefitId}/status"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<PaginatedPromotionsResponseDto> GetPromotionsAsync(
+        PromotionQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        var q = query ?? new PromotionQuery();
+        int page = Math.Max(1, q.Page);
+        int pageSize = Math.Clamp(q.PageSize, 1, 100);
+        string path = AppendQueryParameters(
+            AuthenticatedTenantRoute("promotions"),
+            ("status", string.IsNullOrWhiteSpace(q.Status) ? null : q.Status.Trim()),
+            ("category", string.IsNullOrWhiteSpace(q.Category) ? null : q.Category.Trim()),
+            ("targetAudience", string.IsNullOrWhiteSpace(q.TargetAudience) ? null : q.TargetAudience.Trim()),
+            ("activeWindowOnly", q.ActiveWindowOnly.HasValue ? (q.ActiveWindowOnly.Value ? "true" : "false") : null),
+            ("search", string.IsNullOrWhiteSpace(q.Search) ? null : q.Search.Trim()),
+            ("page", page.ToString(CultureInfo.InvariantCulture)),
+            ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)));
+
+        return SendAsync<PaginatedPromotionsResponseDto>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<PromotionDto> GetPromotionAsync(
+        int promotionId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (promotionId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(promotionId), "PromotionId must be a positive integer.");
+        }
+
+        return SendAsync<PromotionDto>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute($"promotions/{promotionId}"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<PromotionDto> CreatePromotionAsync(
+        CreatePromotionRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<PromotionDto>(
+            HttpMethod.Post,
+            AuthenticatedTenantRoute("promotions"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<PromotionDto> UpdatePromotionAsync(
+        int promotionId,
+        UpdatePromotionRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        if (promotionId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(promotionId), "PromotionId must be a positive integer.");
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<PromotionDto>(
+            HttpMethod.Put,
+            AuthenticatedTenantRoute($"promotions/{promotionId}"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<PromotionDto> UpdatePromotionStatusAsync(
+        int promotionId,
+        UpdatePromotionStatusRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        if (promotionId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(promotionId), "PromotionId must be a positive integer.");
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<PromotionDto>(
+            HttpMethod.Patch,
+            AuthenticatedTenantRoute($"promotions/{promotionId}/status"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<CustomerEligibleOffersResponseDto> GetCustomerEligibleOffersAsync(
+        int customerId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (customerId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(customerId), "CustomerId must be a positive integer.");
+        }
+
+        return SendAsync<CustomerEligibleOffersResponseDto>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute($"customers/{customerId}/eligible-offers"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<RecordCustomerRedemptionResponseDto> RecordCustomerRedemptionAsync(
+        int customerId,
+        RecordCustomerRedemptionRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (customerId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(customerId), "CustomerId must be a positive integer.");
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<RecordCustomerRedemptionResponseDto>(
+            HttpMethod.Post,
+            AuthenticatedTenantRoute($"customers/{customerId}/redemptions"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<PaginatedRedemptionsResponseDto> GetCustomerRedemptionsAsync(
+        int customerId,
+        RedemptionQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (customerId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(customerId), "CustomerId must be a positive integer.");
+        }
+
+        var q = query ?? new RedemptionQuery();
+        int page = Math.Max(1, q.Page);
+        int pageSize = Math.Clamp(q.PageSize, 1, 100);
+        string path = AppendQueryParameters(
+            AuthenticatedTenantRoute($"customers/{customerId}/redemptions"),
+            ("sourceType", string.IsNullOrWhiteSpace(q.SourceType) ? null : q.SourceType.Trim()),
+            ("status", string.IsNullOrWhiteSpace(q.Status) ? null : q.Status.Trim()),
+            ("page", page.ToString(CultureInfo.InvariantCulture)),
+            ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)));
+
+        return SendAsync<PaginatedRedemptionsResponseDto>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<PaginatedRedemptionsResponseDto> GetLoyaltyRedemptionsAsync(
+        RedemptionQuery? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        var q = query ?? new RedemptionQuery();
+        int page = Math.Max(1, q.Page);
+        int pageSize = Math.Clamp(q.PageSize, 1, 100);
+        string path = AppendQueryParameters(
+            AuthenticatedTenantRoute("loyalty/redemptions"),
+            ("customerId", q.CustomerId.HasValue && q.CustomerId.Value > 0 ? q.CustomerId.Value.ToString(CultureInfo.InvariantCulture) : null),
+            ("sourceType", string.IsNullOrWhiteSpace(q.SourceType) ? null : q.SourceType.Trim()),
+            ("status", string.IsNullOrWhiteSpace(q.Status) ? null : q.Status.Trim()),
+            ("promotionId", q.PromotionId.HasValue && q.PromotionId.Value > 0 ? q.PromotionId.Value.ToString(CultureInfo.InvariantCulture) : null),
+            ("benefitId", q.BenefitId.HasValue && q.BenefitId.Value > 0 ? q.BenefitId.Value.ToString(CultureInfo.InvariantCulture) : null),
+            ("search", string.IsNullOrWhiteSpace(q.Search) ? null : q.Search.Trim()),
+            ("page", page.ToString(CultureInfo.InvariantCulture)),
+            ("pageSize", pageSize.ToString(CultureInfo.InvariantCulture)));
+
+        return SendAsync<PaginatedRedemptionsResponseDto>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<CustomerBenefitRedemptionDto> FulfillRedemptionAsync(
+        int redemptionId,
+        FulfillRedemptionRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (redemptionId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(redemptionId), "RedemptionId must be a positive integer.");
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<CustomerBenefitRedemptionDto>(
+            HttpMethod.Patch,
+            AuthenticatedTenantRoute($"redemptions/{redemptionId}/fulfill"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<CustomerBenefitRedemptionDto> VoidRedemptionAsync(
+        int redemptionId,
+        VoidRedemptionRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureLoyaltyAdminSession();
+        if (redemptionId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(redemptionId), "RedemptionId must be a positive integer.");
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<CustomerBenefitRedemptionDto>(
+            HttpMethod.Patch,
+            AuthenticatedTenantRoute($"redemptions/{redemptionId}/void"),
+            request,
+            cancellationToken);
+    }
+
+    public Task<CustomerReferralSummaryResponseDto> GetCustomerReferralsAsync(
+        int customerId,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (customerId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(customerId), "CustomerId must be a positive integer.");
+        }
+
+        return SendAsync<CustomerReferralSummaryResponseDto>(
+            HttpMethod.Get,
+            AuthenticatedTenantRoute($"customers/{customerId}/referrals"),
+            body: null,
+            cancellationToken);
+    }
+
+    public Task<LeadDto> UpdateLeadReferralAsync(
+        int leadId,
+        UpdateLeadReferralDto request,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        if (leadId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(leadId), "LeadId must be a positive integer.");
+        }
+
+        ArgumentNullException.ThrowIfNull(request);
+        return SendAsync<LeadDto>(
+            HttpMethod.Patch,
+            AuthenticatedTenantRoute($"leads/{leadId}/referral"),
+            request,
+            cancellationToken);
+    }
+
+    private void EnsureLoyaltyAdminSession()
+    {
+        if (!Session.IsAuthenticated || Session.IsSuperAdmin || !Session.IsAdmin || Session.Company is null)
+        {
+            throw new ApiClientException("Only company Administrators may manage loyalty configurations, promotions, or void redemptions.", statusCode: 403);
+        }
+    }
+
+    private void EnsureTenantUserSession()
+    {
+        if (!Session.IsAuthenticated || Session.IsSuperAdmin || Session.Company is null)
+        {
+            throw new ApiClientException("Company Admin or Agent authentication is required for tenant document operations.", statusCode: 403);
+        }
+    }
+
+    private void EnsureAgentTenantSession()
+    {
+        if (!Session.IsAuthenticated || Session.IsSuperAdmin || !Session.IsAgent || Session.Company is null)
+        {
+            throw new ApiClientException("Only company Agents may upload or replace customer documents.", statusCode: 403);
+        }
+    }
+
+    private void EnsureAdminTenantSession()
+    {
+        if (!Session.IsAuthenticated || Session.IsSuperAdmin || !Session.IsAdmin || Session.Company is null)
+        {
+            throw new ApiClientException("Only company Administrators may review customer documents.", statusCode: 403);
+        }
+    }
+
+    private static string ResolveDocumentMimeType(string fileName) =>
+        Path.GetExtension(fileName).Trim().ToLowerInvariant() switch
+        {
+            ".pdf" => "application/pdf",
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            _ => "application/octet-stream",
+        };
+
+    private static MultipartFormDataContent BuildDocumentMultipartContent(
+        byte[] fileBytes,
+        string fileName,
+        string mimeType,
+        string? documentType,
+        int? propertyId,
+        DateOnly? expirationDate,
+        string? submissionNotes)
+    {
+        var form = new MultipartFormDataContent();
+
+        var fileContent = new ByteArrayContent(fileBytes);
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue(mimeType);
+        form.Add(fileContent, "file", fileName);
+
+        if (!string.IsNullOrWhiteSpace(documentType))
+        {
+            form.Add(new StringContent(documentType, Encoding.UTF8), "documentType");
+        }
+
+        if (propertyId.HasValue && propertyId.Value > 0)
+        {
+            form.Add(new StringContent(propertyId.Value.ToString(CultureInfo.InvariantCulture), Encoding.UTF8), "propertyId");
+        }
+
+        if (expirationDate.HasValue)
+        {
+            form.Add(new StringContent(expirationDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), Encoding.UTF8), "expirationDate");
+        }
+
+        if (!string.IsNullOrWhiteSpace(submissionNotes))
+        {
+            form.Add(new StringContent(submissionNotes.Trim(), Encoding.UTF8), "submissionNotes");
+        }
+
+        return form;
+    }
+
     private static string NormalizeUtcIso(DateTime dt)
     {
         DateTime utc = dt.Kind == DateTimeKind.Unspecified
@@ -1387,6 +2366,96 @@ public sealed class CrmApiClient : IDisposable
                 string raw = await response.Content.ReadAsStringAsync(cancellationToken);
                 throw CreateHttpErrorException(response.StatusCode, raw, isAnonymous: false, response.Headers.Location);
             }
+        }
+        catch (ApiClientException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            throw CreateTransportException(url, ex);
+        }
+    }
+
+    private async Task<T> SendMultipartAsync<T>(
+        HttpMethod method,
+        string relativePath,
+        Func<MultipartFormDataContent> contentFactory,
+        CancellationToken cancellationToken)
+    {
+        string url = BuildUrl(relativePath);
+        try
+        {
+            using var request = new HttpRequestMessage(method, url);
+            AttachBearerToken(request);
+            request.Content = contentFactory();
+
+            using var response = await _http.SendAsync(request, cancellationToken);
+            string raw = await response.Content.ReadAsStringAsync(cancellationToken);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                throw CreateHttpErrorException(response.StatusCode, raw, isAnonymous: false, response.Headers.Location);
+            }
+
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                throw new ApiClientException("The server returned an empty response.", (int)response.StatusCode);
+            }
+
+            try
+            {
+                var result = JsonSerializer.Deserialize<T>(raw, JsonOptions);
+                return result ?? throw new ApiClientException("The server returned an empty response.", (int)response.StatusCode);
+            }
+            catch (JsonException ex)
+            {
+                throw new ApiClientException("The server returned an unexpected response format.", (int)response.StatusCode, ex);
+            }
+        }
+        catch (ApiClientException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            throw CreateTransportException(url, ex);
+        }
+    }
+
+    private async Task<DocumentContentDownloadResult> DownloadBinaryAsync(
+        string relativePath,
+        CancellationToken cancellationToken)
+    {
+        string url = BuildUrl(relativePath);
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AttachBearerToken(request);
+
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                string raw = await response.Content.ReadAsStringAsync(cancellationToken);
+                throw CreateHttpErrorException(response.StatusCode, raw, isAnonymous: false, response.Headers.Location);
+            }
+
+            byte[] content = await response.Content.ReadAsByteArrayAsync(cancellationToken);
+            string contentType = response.Content.Headers.ContentType?.MediaType ?? "application/octet-stream";
+            string fileName = response.Content.Headers.ContentDisposition?.FileNameStar
+                ?? response.Content.Headers.ContentDisposition?.FileName
+                ?? "document";
+            fileName = fileName.Trim().Trim('"');
+
+            return new DocumentContentDownloadResult(content, contentType, fileName);
         }
         catch (ApiClientException)
         {
@@ -1567,6 +2636,7 @@ public sealed class CrmApiClient : IDisposable
             403 => "You do not have permission to perform this action.",
             404 => "The requested record was not found or is no longer available.",
             409 => "This record conflicts with existing data (such as a duplicate value or conflicting status). Please review your entries and try again.",
+            410 => "This document version is no longer available because it has been disposed or its retention period has expired.",
             422 => "The submitted data could not be processed. Please review your entries and try again.",
             429 => "Too many requests. Please wait a moment and try again.",
             >= 500 => "The server encountered an unexpected error. Please try again later.",

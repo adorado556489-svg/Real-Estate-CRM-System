@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.domain.entities;
 using RealEstate.IntegrationTests.Infrastructure;
@@ -366,7 +367,7 @@ public sealed class ReportIntegrationTests
         // 2. Admin company-wide overview + detailed reports
         var overviewResp = await adminClient.GetAsync($"{ReportsBasePath}/overview");
         Assert.Equal(HttpStatusCode.OK, overviewResp.StatusCode);
-        var overview = await overviewResp.Content.ReadFromJsonAsync<ReportEndpoints.ReportsOverviewResponse>(JsonOptions);
+        var overview = await overviewResp.Content.ReadFromJsonAsync<ReportsOverviewResponse>(JsonOptions);
         Assert.NotNull(overview);
         Assert.Equal("Company", overview!.Scope);
         Assert.True(overview.PropertyInventory.TotalActiveProperties >= 3);
@@ -377,7 +378,7 @@ public sealed class ReportIntegrationTests
         Assert.True(overview.AgentPerformance.AgentCount >= 2);
 
         // Admin filtering by agent2 shows only agent2's leads/deals
-        var adminFilteredSales = await adminClient.GetFromJsonAsync<ReportEndpoints.SalesPerformanceReportResponse>(
+        var adminFilteredSales = await adminClient.GetFromJsonAsync<SalesPerformanceReportResponse>(
             $"{ReportsBasePath}/sales?assignedAgentUserId={agent2.UserId}", JsonOptions);
         Assert.NotNull(adminFilteredSales);
         Assert.Equal(0, adminFilteredSales!.WonOpportunitiesCount);
@@ -391,7 +392,7 @@ public sealed class ReportIntegrationTests
         var agentDraftPropResp = await agent1Client.GetAsync($"{ReportsBasePath}/properties?listingStatus={PropertyListingStatuses.Draft}");
         Assert.Equal(HttpStatusCode.Forbidden, agentDraftPropResp.StatusCode);
 
-        var agentProps = await agent1Client.GetFromJsonAsync<ReportEndpoints.PropertyInventoryReportResponse>(
+        var agentProps = await agent1Client.GetFromJsonAsync<PropertyInventoryReportResponse>(
             $"{ReportsBasePath}/properties", JsonOptions);
         Assert.NotNull(agentProps);
         Assert.Equal("Agent", agentProps!.Scope);
@@ -400,7 +401,7 @@ public sealed class ReportIntegrationTests
         Assert.All(agentProps.ByListingStatus, item =>
             Assert.True(item.Key is PropertyListingStatuses.Approved or PropertyListingStatuses.Published));
 
-        var agentPerfResp = await agent1Client.GetFromJsonAsync<ReportEndpoints.AgentPerformanceReportResponse>(
+        var agentPerfResp = await agent1Client.GetFromJsonAsync<AgentPerformanceReportResponse>(
             $"{ReportsBasePath}/agent-performance", JsonOptions);
         Assert.NotNull(agentPerfResp);
         Assert.Single(agentPerfResp!.Agents);
@@ -408,7 +409,7 @@ public sealed class ReportIntegrationTests
         Assert.True(agentPerfResp.Agents[0].TotalWonValue >= 1_900_000m);
         Assert.True(agentPerfResp.Agents[0].TotalCompletedPaymentsCollected >= 500_000m);
 
-        var agent2Activity = await agent2Client.GetFromJsonAsync<ReportEndpoints.ActivityReportResponse>(
+        var agent2Activity = await agent2Client.GetFromJsonAsync<ActivityReportResponse>(
             $"{ReportsBasePath}/activity", JsonOptions);
         Assert.NotNull(agent2Activity);
         Assert.Equal("Agent", agent2Activity!.Scope);
@@ -807,7 +808,7 @@ public sealed class ReportIntegrationTests
         using var companyBClient = TestJwtHelper.CreateAuthenticatedClient(_fixture.Factory, companyBAdmin);
 
         // 1. Q2 2024 Retention calculation via both /leads-customers and /overview
-        var q2LeadsResp = await adminClient.GetFromJsonAsync<ReportEndpoints.LeadsCustomersReportResponse>(
+        var q2LeadsResp = await adminClient.GetFromJsonAsync<LeadsCustomersReportResponse>(
             $"{ReportsBasePath}/leads-customers?dateFrom=2024-04-01&dateTo=2024-06-30&assignedAgentUserId={retentionAgent.UserId}",
             JsonOptions);
         Assert.NotNull(q2LeadsResp);
@@ -825,7 +826,7 @@ public sealed class ReportIntegrationTests
         Assert.Equal(25.00m, r.RepeatCustomerRatePercent);
 
         // Agent self-scoped /overview returns the exact same retention result
-        var agentOverview = await retentionAgentClient.GetFromJsonAsync<ReportEndpoints.ReportsOverviewResponse>(
+        var agentOverview = await retentionAgentClient.GetFromJsonAsync<ReportsOverviewResponse>(
             $"{ReportsBasePath}/overview?dateFrom=2024-04-01&dateTo=2024-06-30",
             JsonOptions);
         Assert.NotNull(agentOverview);
@@ -834,7 +835,7 @@ public sealed class ReportIntegrationTests
         Assert.Equal(75.00m, agentOverview.LeadsAndCustomers.CustomerRetention.RetentionRatePercent);
 
         // 2. Zero customers at period start (period has 1 new customer C4, 0 pre-period customers)
-        var zeroCohortResp = await retentionAgentClient.GetFromJsonAsync<ReportEndpoints.LeadsCustomersReportResponse>(
+        var zeroCohortResp = await retentionAgentClient.GetFromJsonAsync<LeadsCustomersReportResponse>(
             $"{ReportsBasePath}/leads-customers?dateFrom=2024-01-01&dateTo=2024-01-31",
             JsonOptions);
         Assert.NotNull(zeroCohortResp);
@@ -845,7 +846,7 @@ public sealed class ReportIntegrationTests
         Assert.False(zeroCohortResp.CustomerRetention.HasSufficientBaseline);
 
         // 3. Empty data window
-        var emptyWindowResp = await retentionAgentClient.GetFromJsonAsync<ReportEndpoints.LeadsCustomersReportResponse>(
+        var emptyWindowResp = await retentionAgentClient.GetFromJsonAsync<LeadsCustomersReportResponse>(
             $"{ReportsBasePath}/leads-customers?dateFrom=2020-01-01&dateTo=2020-03-31",
             JsonOptions);
         Assert.NotNull(emptyWindowResp);
@@ -857,7 +858,7 @@ public sealed class ReportIntegrationTests
 
         // 4. Tenant isolation (Company B cannot see Company A cohort or query Company A endpoint)
         var companyBPath = $"/companies/{_fixture.SeededData.CompanyBId}/databases/{_fixture.SeededData.CompanyBDatabaseId}/reports";
-        var companyBResp = await companyBClient.GetFromJsonAsync<ReportEndpoints.LeadsCustomersReportResponse>(
+        var companyBResp = await companyBClient.GetFromJsonAsync<LeadsCustomersReportResponse>(
             $"{companyBPath}/leads-customers?dateFrom=2024-04-01&dateTo=2024-06-30",
             JsonOptions);
         Assert.NotNull(companyBResp);

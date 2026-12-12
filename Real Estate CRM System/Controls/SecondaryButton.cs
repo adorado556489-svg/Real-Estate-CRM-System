@@ -138,7 +138,7 @@ public sealed class SecondaryButton : InteractiveControl
         {
             fill = Theme.SurfaceSubtle;
             border = Theme.Divider;
-            fore = Theme.BorderHover;
+            fore = Theme.TextMuted;
         }
         else if (_selected)
         {

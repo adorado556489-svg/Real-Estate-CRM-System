@@ -1,19 +1,20 @@
 using System.ComponentModel;
 using System.Globalization;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
 namespace RealEstate.desktop.Forms;
 
 /// <summary>
-/// Read-only modal dialog showing safe Company User details refreshed live from RealEstate.api.
+/// Read-only modal dialog showing safe Company User details refreshed live via <see cref="AgentsUsersController"/>.
 /// Sensitive Identity fields (PasswordHash, SecurityStamp, ConcurrencyStamp, reset tokens) are never fetched or shown.
 /// </summary>
 public sealed class UserDetailsDialog : Form
 {
-    private readonly CrmApiClient _api;
+    private readonly AgentsUsersController _controller;
     private readonly CancellationTokenSource _dialogCts = new();
 
     private readonly BufferedPanel _headerCard;
@@ -39,8 +40,15 @@ public sealed class UserDetailsDialog : Form
     public CompanyUserDto CurrentUser => _user;
 
     public UserDetailsDialog(CrmApiClient api, CompanyUserDto initialUser)
+        : this(
+            new AgentsUsersController(api ?? throw new ArgumentNullException(nameof(api))),
+            initialUser)
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public UserDetailsDialog(AgentsUsersController controller, CompanyUserDto initialUser)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _user = initialUser ?? throw new ArgumentNullException(nameof(initialUser));
 
         Text = $"User Account — {initialUser.DisplayName}";
@@ -199,46 +207,30 @@ public sealed class UserDetailsDialog : Form
 
         try
         {
-            var fresh = await _api.GetCompanyUserAsync(_user.Id, _dialogCts.Token);
-            if (IsDisposed)
+            var result = await _controller.LoadUserDetailsAsync(_user.Id, _dialogCts.Token);
+            if (IsDisposed || result.WasCanceled)
             {
                 return;
             }
 
-            _user = fresh;
+            if (result.SessionExpired)
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
+
+            if (!result.Succeeded || result.User is null)
+            {
+                ShowStatusBanner(result.ErrorMessage ?? "Unable to load user details.", isError: true, showRetry: true);
+                return;
+            }
+
+            _user = result.User;
             HideStatusBanner();
             ApplyUserData();
             LayoutDialog();
             _headerCard.Invalidate();
-        }
-        catch (OperationCanceledException) when (_dialogCts.IsCancellationRequested)
-        {
-            // Dialog closed while refreshing.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                if (!IsDisposed)
-                {
-                    DialogResult = DialogResult.Cancel;
-                    Close();
-                }
-
-                return;
-            }
-
-            if (!IsDisposed)
-            {
-                ShowStatusBanner(ex.Message, isError: true, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed)
-            {
-                ShowStatusBanner($"Unexpected error loading user details: {ex.Message}", isError: true, showRetry: true);
-            }
         }
         finally
         {
@@ -253,7 +245,7 @@ public sealed class UserDetailsDialog : Form
 
     private void ApplyUserData()
     {
-        bool isSelf = string.Equals(_user.Id, _api.Session.User?.Id, StringComparison.Ordinal);
+        bool isSelf = _controller.IsCurrentUser(_user.Id);
 
         _valueLabels["FullName"].Text = isSelf ? $"{_user.DisplayName} (You)" : _user.DisplayName;
         _valueLabels["Email"].Text = _user.Email;
@@ -267,9 +259,7 @@ public sealed class UserDetailsDialog : Form
             : "—";
         _valueLabels["FailedAttempts"].Text = _user.AccessFailedCount.ToString(CultureInfo.InvariantCulture);
 
-        string companyName = _api.Session.Company is not null && !string.IsNullOrWhiteSpace(_api.Session.Company.CompanyName)
-            ? _api.Session.Company.CompanyName
-            : $"Company #{_user.CompanyId}";
+        string companyName = _controller.GetCompanyDisplayName(_user.CompanyId);
         _valueLabels["Company"].Text = companyName;
         _valueLabels["CreatedAt"].Text = SalesOpportunityDetailsDialog.FormatTimestampWithUtc(_user.CreatedAt);
 
@@ -344,9 +334,9 @@ public sealed class UserDetailsDialog : Form
             leftLimit = lockRect.Left;
         }
 
-        bool isSelf = string.Equals(_user.Id, _api.Session.User?.Id, StringComparison.Ordinal);
+        bool isSelf = _controller.IsCurrentUser(_user.Id);
         string title = isSelf ? $"{_user.DisplayName} (You)" : _user.DisplayName;
-        int titleW = Math.Max(this.Px(140), leftLimit - pad - this.Px(12));
+        int titleW = Math.Max(0, leftLimit - pad - this.Px(12));
 
         TextDraw.Draw(
             g,
@@ -423,31 +413,8 @@ public sealed class UserDetailsDialog : Form
     private void LayoutInfoCard()
     {
         int cardW = Math.Max(this.Px(300), _scrollHost.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - this.Px(4));
-        int inset = _infoCard.ContentInset;
-        int contentW = Math.Max(this.Px(200), cardW - inset * 2);
-
-        int keyW = Math.Clamp((int)(contentW * 0.30f), this.Px(145), this.Px(195));
-        int gap = this.Px(12);
-        int valW = Math.Max(this.Px(120), contentW - keyW - gap);
-
-        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-        var valFont = Theme.GetFont(ThemeFont.Body, this);
-
-        int rowY = this.Px(74);
-        int rowSpacing = this.Px(8);
-
-        foreach (var (keyLabel, valLabel) in _rows)
-        {
-            keyLabel.Font = keyFont;
-            valLabel.Font = valFont;
-
-            int rowH = LeadDialogHelper.MeasureHeight(this, valLabel.Text, valFont, valW, this.Px(24), verticalPadding: 6);
-            keyLabel.Bounds = new Rectangle(inset, rowY + this.Px(2), keyW, Math.Max(this.Px(20), rowH));
-            valLabel.Bounds = new Rectangle(inset + keyW + gap, rowY, valW, rowH);
-            rowY += rowH + rowSpacing;
-        }
-
-        _infoCard.Bounds = new Rectangle(0, 0, cardW, rowY + inset);
+        int totalH = GridStyler.LayoutKeyValueRows(this, _rows, cardW, keyColLogicalWidth: 175, rowGapLogical: 8);
+        _infoCard.Bounds = new Rectangle(0, 0, cardW, totalH);
     }
 
     private void ShowStatusBanner(string message, bool isError, bool showRetry)

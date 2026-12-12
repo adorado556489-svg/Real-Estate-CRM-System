@@ -3,7 +3,7 @@ namespace RealEstate.api.Auth;
 public sealed record JwtTokenRequest(
     string UserId,
     string Email,
-    int CompanyId,
+    int? CompanyId,
     string Role,
     string SecurityStamp);
 

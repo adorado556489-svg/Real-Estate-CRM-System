@@ -201,6 +201,7 @@ public sealed class ReportTests
         builder.Services.AddSingleton<IAuthenticatedUserAccessor>(AdminUser());
         builder.Services.AddScoped<MasterCRMdbContext>(_ => throw new NotSupportedException("Metadata inspection only."));
         builder.Services.AddScoped<ITenantDbContextFactory>(_ => throw new NotSupportedException("Metadata inspection only."));
+        builder.Services.AddScoped<ReportQueryService>();
         var app = builder.Build();
         try
         {
@@ -335,7 +336,7 @@ public sealed class ReportTests
     [Fact]
     public void ReportCsvExporter_IncludesCustomerRetentionMetricsInLeadsAndOverviewCsv()
     {
-        var context = new RealEstate.desktop.Common.ReportFilterContext(
+        var context = new RealEstate.desktop.Services.ReportFilterContext(
             IsAdmin: true,
             ScopeLabel: "Company CRM",
             DateRangeLabel: "2026-04-01 to 2026-06-30",
@@ -344,7 +345,7 @@ public sealed class ReportTests
             GeneratedAtUtc: new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc),
             CompanyLabel: "Test Company");
 
-        var retentionInput = new RealEstate.desktop.Common.CustomerRetentionCsvInput(
+        var retentionInput = new RealEstate.desktop.Services.CustomerRetentionCsvInput(
             MetricLabel: ReportRules.CustomerRetentionMetricLabel,
             FormulaDescription: ReportRules.CustomerRetentionFormulaDescription,
             PeriodStart: "2026-04-01",
@@ -359,7 +360,7 @@ public sealed class ReportTests
             RepeatCustomersCount: 1,
             RepeatCustomerRatePercent: 33.33m);
 
-        var leadsInput = new RealEstate.desktop.Common.LeadsCustomersCsvInput(
+        var leadsInput = new RealEstate.desktop.Services.LeadsCustomersCsvInput(
             TotalActiveLeads: 5,
             ConvertedLeadsCount: 5,
             UnconvertedLeadsCount: 0,
@@ -372,13 +373,13 @@ public sealed class ReportTests
             BuyerCustomersCount: 4,
             SellerCustomersCount: 1,
             AverageDaysToConvert: 6.50m,
-            ByLeadStatus: [new RealEstate.desktop.Common.GraphCategoryPoint("Qualified", 5)],
-            ByLeadType: [new RealEstate.desktop.Common.GraphCategoryPoint("Buyer", 4)],
-            ByLeadSource: [new RealEstate.desktop.Common.GraphLeadSourcePoint("Referral", 5, 5, 100.00m)],
+            ByLeadStatus: [new RealEstate.desktop.Services.GraphCategoryPoint("Qualified", 5)],
+            ByLeadType: [new RealEstate.desktop.Services.GraphCategoryPoint("Buyer", 4)],
+            ByLeadSource: [new RealEstate.desktop.Services.GraphLeadSourcePoint("Referral", 5, 5, 100.00m)],
             MonthlyTrend: [],
             CustomerRetention: retentionInput);
 
-        var leadsCsv = RealEstate.desktop.Common.ReportCsvExporter.BuildLeadsCustomersCsv(
+        var leadsCsv = RealEstate.desktop.Services.ReportCsvExporter.BuildLeadsCustomersCsv(
             leadsInput, context, "Test Company", new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc));
 
         Assert.Contains("Customer Retention Period", leadsCsv.Content);
@@ -474,14 +475,14 @@ public sealed class ReportTests
     {
         var today = new DateOnly(2026, 12, 6);
 
-        var last30 = RealEstate.desktop.Common.RetentionPeriodHelper.ResolvePresetRange(
-            RealEstate.desktop.Common.RetentionPeriodPreset.Last30Days, today);
-        var last90 = RealEstate.desktop.Common.RetentionPeriodHelper.ResolvePresetRange(
-            RealEstate.desktop.Common.RetentionPeriodPreset.Last90Days, today);
-        var last6m = RealEstate.desktop.Common.RetentionPeriodHelper.ResolvePresetRange(
-            RealEstate.desktop.Common.RetentionPeriodPreset.Last6Months, today);
-        var last1y = RealEstate.desktop.Common.RetentionPeriodHelper.ResolvePresetRange(
-            RealEstate.desktop.Common.RetentionPeriodPreset.Last1Year, today);
+        var last30 = RealEstate.desktop.Models.RetentionPeriodHelper.ResolvePresetRange(
+            RealEstate.desktop.Models.RetentionPeriodPreset.Last30Days, today);
+        var last90 = RealEstate.desktop.Models.RetentionPeriodHelper.ResolvePresetRange(
+            RealEstate.desktop.Models.RetentionPeriodPreset.Last90Days, today);
+        var last6m = RealEstate.desktop.Models.RetentionPeriodHelper.ResolvePresetRange(
+            RealEstate.desktop.Models.RetentionPeriodPreset.Last6Months, today);
+        var last1y = RealEstate.desktop.Models.RetentionPeriodHelper.ResolvePresetRange(
+            RealEstate.desktop.Models.RetentionPeriodPreset.Last1Year, today);
 
         Assert.Equal(today.AddDays(-29), last30.DateFrom);
         Assert.Equal(today, last30.DateTo);
@@ -493,24 +494,24 @@ public sealed class ReportTests
         Assert.Equal(new DateOnly(2026, 6, 6), last6m.DateFrom);
         Assert.Equal(new DateOnly(2025, 12, 6), last1y.DateFrom);
 
-        Assert.True(RealEstate.desktop.Common.RetentionPeriodHelper.ValidateCustomRange(
+        Assert.True(RealEstate.desktop.Models.RetentionPeriodHelper.ValidateCustomRange(
             new DateOnly(2026, 1, 1), new DateOnly(2026, 6, 30), today).IsValid);
-        Assert.False(RealEstate.desktop.Common.RetentionPeriodHelper.ValidateCustomRange(
+        Assert.False(RealEstate.desktop.Models.RetentionPeriodHelper.ValidateCustomRange(
             new DateOnly(2026, 7, 1), new DateOnly(2026, 6, 30), today).IsValid);
-        Assert.False(RealEstate.desktop.Common.RetentionPeriodHelper.ValidateCustomRange(
+        Assert.False(RealEstate.desktop.Models.RetentionPeriodHelper.ValidateCustomRange(
             new DateOnly(2026, 1, 1), today.AddDays(1), today).IsValid);
 
-        Assert.Equal("65%", RealEstate.desktop.Common.RetentionPeriodHelper.FormatRateHeadline(true, 65.00m));
-        Assert.Equal("N/A", RealEstate.desktop.Common.RetentionPeriodHelper.FormatRateHeadline(false, 0m));
+        Assert.Equal("65%", RealEstate.desktop.Models.RetentionPeriodHelper.FormatRateHeadline(true, 65.00m));
+        Assert.Equal("N/A", RealEstate.desktop.Models.RetentionPeriodHelper.FormatRateHeadline(false, 0m));
         Assert.Equal("13 of 20 existing customers returned.",
-            RealEstate.desktop.Common.RetentionPeriodHelper.FormatRetainedSubtitle(true, 13, 20));
+            RealEstate.desktop.Models.RetentionPeriodHelper.FormatRetainedSubtitle(true, 13, 20));
         Assert.Contains("No eligible existing customers",
-            RealEstate.desktop.Common.RetentionPeriodHelper.FormatRetainedSubtitle(false, 0, 0),
+            RealEstate.desktop.Models.RetentionPeriodHelper.FormatRetainedSubtitle(false, 0, 0),
             StringComparison.Ordinal);
 
-        Assert.Equal(5, RealEstate.desktop.Common.RetentionPeriodHelper.GetCalculationExplanationPoints().Count);
+        Assert.Equal(5, RealEstate.desktop.Models.RetentionPeriodHelper.GetCalculationExplanationPoints().Count);
         Assert.Equal("Jun 6, 2026 – Dec 6, 2026",
-            RealEstate.desktop.Common.RetentionPeriodHelper.FormatReportingPeriod("2026-06-06", "2026-12-06"));
+            RealEstate.desktop.Models.RetentionPeriodHelper.FormatReportingPeriod("2026-06-06", "2026-12-06"));
     }
 
     [Fact]
@@ -519,7 +520,7 @@ public sealed class ReportTests
         // 2026-12-06 16:30:00 UTC is 2026-12-07 00:30:00 in Asia/Manila (UTC+8).
         var utcEarlyMorningPht = new DateTime(2026, 12, 6, 16, 30, 0, DateTimeKind.Utc);
         var phtTodayFromApi = ReportRules.GetReportingToday(utcEarlyMorningPht);
-        var phtTodayFromDesktop = RealEstate.desktop.Common.RetentionPeriodHelper.GetReportingToday(utcEarlyMorningPht);
+        var phtTodayFromDesktop = RealEstate.desktop.Models.RetentionPeriodHelper.GetReportingToday(utcEarlyMorningPht);
 
         Assert.Equal(new DateOnly(2026, 12, 7), phtTodayFromApi);
         Assert.Equal(new DateOnly(2026, 12, 7), phtTodayFromDesktop);
@@ -527,19 +528,19 @@ public sealed class ReportTests
         var apiErrorsOk = new Dictionary<string, string>(StringComparer.Ordinal);
         ReportRules.ValidateRetentionDateRange(new DateOnly(2026, 11, 1), phtTodayFromApi, phtTodayFromApi, apiErrorsOk);
         Assert.Empty(apiErrorsOk);
-        Assert.True(RealEstate.desktop.Common.RetentionPeriodHelper.ValidateCustomRange(
+        Assert.True(RealEstate.desktop.Models.RetentionPeriodHelper.ValidateCustomRange(
             new DateOnly(2026, 11, 1), phtTodayFromDesktop, phtTodayFromDesktop).IsValid);
 
         var apiErrorsTomorrow = new Dictionary<string, string>(StringComparer.Ordinal);
         ReportRules.ValidateRetentionDateRange(new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 8), phtTodayFromApi, apiErrorsTomorrow);
         Assert.True(apiErrorsTomorrow.ContainsKey("retentionDateTo"));
-        Assert.False(RealEstate.desktop.Common.RetentionPeriodHelper.ValidateCustomRange(
+        Assert.False(RealEstate.desktop.Models.RetentionPeriodHelper.ValidateCustomRange(
             new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 8), phtTodayFromDesktop).IsValid);
 
         // 2026-12-06 15:59:59 UTC is 2026-12-06 23:59:59 in Asia/Manila (UTC+8).
         var utcBeforeMidnightPht = new DateTime(2026, 12, 6, 15, 59, 59, DateTimeKind.Utc);
         var phtBeforeMidnightApi = ReportRules.GetReportingToday(utcBeforeMidnightPht);
-        var phtBeforeMidnightDesktop = RealEstate.desktop.Common.RetentionPeriodHelper.GetReportingToday(utcBeforeMidnightPht);
+        var phtBeforeMidnightDesktop = RealEstate.desktop.Models.RetentionPeriodHelper.GetReportingToday(utcBeforeMidnightPht);
 
         Assert.Equal(new DateOnly(2026, 12, 6), phtBeforeMidnightApi);
         Assert.Equal(new DateOnly(2026, 12, 6), phtBeforeMidnightDesktop);
@@ -547,7 +548,7 @@ public sealed class ReportTests
         var apiErrorsNextDay = new Dictionary<string, string>(StringComparer.Ordinal);
         ReportRules.ValidateRetentionDateRange(new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 7), phtBeforeMidnightApi, apiErrorsNextDay);
         Assert.True(apiErrorsNextDay.ContainsKey("retentionDateTo"));
-        Assert.False(RealEstate.desktop.Common.RetentionPeriodHelper.ValidateCustomRange(
+        Assert.False(RealEstate.desktop.Models.RetentionPeriodHelper.ValidateCustomRange(
             new DateOnly(2026, 11, 1), new DateOnly(2026, 12, 7), phtBeforeMidnightDesktop).IsValid);
     }
 
@@ -598,8 +599,8 @@ public sealed class ReportTests
         Assert.False(IsInPeriod(exactExclusiveEndUtc, singleDay));
 
         // 7. 30-day period ending Dec 7, 2026 PHT -> Nov 8 .. Dec 7 PHT ([2026-11-07 16:00Z, 2026-12-07 16:00Z))
-        var preset30 = RealEstate.desktop.Common.RetentionPeriodHelper.ResolvePresetRange(
-            RealEstate.desktop.Common.RetentionPeriodPreset.Last30Days, dec7);
+        var preset30 = RealEstate.desktop.Models.RetentionPeriodHelper.ResolvePresetRange(
+            RealEstate.desktop.Models.RetentionPeriodPreset.Last30Days, dec7);
         var window30 = ReportRules.ResolveRetentionPeriod(preset30.DateFrom, preset30.DateTo, dec7);
         Assert.False(window30.IsDefaultPeriod);
         Assert.Equal(new DateOnly(2026, 11, 8), window30.PeriodStart);

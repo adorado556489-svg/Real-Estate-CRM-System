@@ -1,11 +1,7 @@
-using System.Data;
-using System.Globalization;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain;
 using RealEstate.domain.entities;
@@ -17,146 +13,10 @@ namespace RealEstate.api.Endpoints;
 
 public static class CustomerPaymentEndpoints
 {
-    private const int MaxSerializableRetries = 5;
-    private const int SqlDeadlockErrorNumber = 1205;
-    private const int SqlLockTimeoutErrorNumber = 1222;
+    internal static readonly SerializableTransactionOptions SerializableTransactionConfig =
+        CustomerLoyaltyEvaluationService.WithLoyaltyOutboxRetry(
+            SerializableTransactionOptions.ForHighContention());
     private const int MaxSearchLength = 200;
-
-    private static readonly AsyncLocal<Dictionary<string, string>?> ActiveDeserializationErrors = new();
-
-    public sealed class RecordCustomerPaymentRequest : IJsonOnDeserializing, IJsonOnDeserialized
-    {
-        public int? CustomerId { get; set; }
-
-        public int? SalesOpportunityId { get; set; }
-
-        public int? OfferId { get; set; }
-
-        public decimal? Amount { get; set; }
-
-        [JsonConverter(typeof(StrictPaymentDateConverter))]
-        public DateOnly? PaymentDate { get; set; }
-
-        public string? PaymentType { get; set; }
-
-        public string? PaymentMethod { get; set; }
-
-        public string? ReferenceNumber { get; set; }
-
-        public string? IdempotencyKey { get; set; }
-
-        public string? Notes { get; set; }
-
-        [JsonIgnore]
-        internal Dictionary<string, string>? DeserializationErrors { get; private set; }
-
-        void IJsonOnDeserializing.OnDeserializing() =>
-            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        void IJsonOnDeserialized.OnDeserialized()
-        {
-            DeserializationErrors = ActiveDeserializationErrors.Value;
-            ActiveDeserializationErrors.Value = null;
-        }
-    }
-
-    public sealed class ReverseCustomerPaymentRequest
-    {
-        public string? Reason { get; set; }
-    }
-
-    public sealed class CustomerPaymentResponse
-    {
-        public required int CustomerPaymentId { get; init; }
-        public required string PaymentCode { get; init; }
-        public required int CustomerId { get; init; }
-        public required string CustomerCode { get; init; }
-        public required string CustomerFullName { get; init; }
-        public required int LeadId { get; init; }
-        public required string LeadCode { get; init; }
-        public required int SalesOpportunityId { get; init; }
-        public required string OpportunityCode { get; init; }
-        public required string OpportunityTitle { get; init; }
-        public required string OpportunityStage { get; init; }
-        public required int PropertyId { get; init; }
-        public required string PropertyCode { get; init; }
-        public required string PropertyName { get; init; }
-        public required int OfferId { get; init; }
-        public required decimal OfferAmount { get; init; }
-        public required decimal Amount { get; init; }
-        public required DateOnly PaymentDate { get; init; }
-        public required string PaymentType { get; init; }
-        public required string PaymentMethod { get; init; }
-        public string? ReferenceNumber { get; init; }
-        public string? IdempotencyKey { get; init; }
-        public required string Status { get; init; }
-        public string? StatusReason { get; init; }
-        public required string AssignedAgentUserId { get; init; }
-        public string? AssignedAgentFullName { get; init; }
-        public required string RecordedByUserId { get; init; }
-        public string? RecordedByFullName { get; init; }
-        public string? RecordedByRole { get; init; }
-        public string? ReversedByUserId { get; init; }
-        public string? ReversedByFullName { get; init; }
-        public string? ReversedByRole { get; init; }
-        public DateTime? ReversedAt { get; init; }
-        public string? Notes { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? UpdatedAt { get; init; }
-
-        // Deal payment balance snapshot derived from Completed payments on this SalesOpportunity
-        public required decimal DealTotalCompletedAmount { get; init; }
-        public required decimal DealRemainingBalance { get; init; }
-        public required string DealPaymentProgressStatus { get; init; }
-    }
-
-    public sealed class PaginatedCustomerPaymentsResponse
-    {
-        public required IReadOnlyList<CustomerPaymentResponse> Items { get; init; }
-        public required int Page { get; init; }
-        public required int PageSize { get; init; }
-        public required int TotalCount { get; init; }
-        public required int TotalPages { get; init; }
-        public required decimal TotalCompletedAmount { get; init; }
-    }
-
-    public sealed class CustomerPaymentHistoryResponse
-    {
-        public required int CustomerId { get; init; }
-        public required string CustomerCode { get; init; }
-        public required string CustomerFullName { get; init; }
-        public required string AssignedAgentUserId { get; init; }
-        public string? AssignedAgentFullName { get; init; }
-        public required decimal TotalCompletedAmount { get; init; }
-        public required int CompletedPaymentCount { get; init; }
-        public required int TotalPaymentCount { get; init; }
-        public required IReadOnlyList<CustomerPaymentResponse> Items { get; init; }
-    }
-
-    public sealed class OpportunityPaymentSummaryResponse
-    {
-        public required int SalesOpportunityId { get; init; }
-        public required string OpportunityCode { get; init; }
-        public required string OpportunityTitle { get; init; }
-        public required string OpportunityStage { get; init; }
-        public required int PropertyId { get; init; }
-        public required string PropertyCode { get; init; }
-        public required string PropertyName { get; init; }
-        public required int LeadId { get; init; }
-        public required string LeadCode { get; init; }
-        public int? CustomerId { get; init; }
-        public string? CustomerCode { get; init; }
-        public string? CustomerFullName { get; init; }
-        public required bool IsLeadConverted { get; init; }
-        public int? AcceptedOfferId { get; init; }
-        public decimal? AcceptedOfferAmount { get; init; }
-        public required decimal TotalCompletedAmount { get; init; }
-        public decimal? RemainingBalance { get; init; }
-        public required string PaymentProgressStatus { get; init; }
-        public required int CompletedPaymentCount { get; init; }
-        public required int TotalPaymentCount { get; init; }
-        public required IReadOnlyList<CustomerPaymentResponse> Items { get; init; }
-    }
 
     private sealed record ResolvedActorInfo(string? FullName, string? Role);
 
@@ -168,70 +28,6 @@ public static class CustomerPaymentEndpoints
         public required SalesOpportunity Opportunity { get; init; }
         public required Property Property { get; init; }
         public required Offer Offer { get; init; }
-    }
-
-    private sealed class StrictPaymentDateConverter : JsonConverter<DateOnly?>
-    {
-        public override DateOnly? Read(
-            ref Utf8JsonReader reader,
-            Type typeToConvert,
-            JsonSerializerOptions options)
-        {
-            if (reader.TokenType == JsonTokenType.Null)
-            {
-                return null;
-            }
-
-            if (reader.TokenType != JsonTokenType.String)
-            {
-                RecordError("PaymentDate must be an ISO 8601 calendar date string in 'yyyy-MM-dd' format.");
-                reader.Skip();
-                return null;
-            }
-
-            var raw = reader.GetString()?.Trim();
-            if (string.IsNullOrEmpty(raw))
-            {
-                return null;
-            }
-
-            if (!DateOnly.TryParseExact(
-                    raw,
-                    "yyyy-MM-dd",
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var parsed))
-            {
-                RecordError("PaymentDate must be a valid calendar date in 'yyyy-MM-dd' format.");
-                return null;
-            }
-
-            return parsed;
-        }
-
-        public override void Write(
-            Utf8JsonWriter writer,
-            DateOnly? value,
-            JsonSerializerOptions options)
-        {
-            if (value.HasValue)
-            {
-                writer.WriteStringValue(value.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            }
-            else
-            {
-                writer.WriteNullValue();
-            }
-        }
-
-        private static void RecordError(string message)
-        {
-            var errors = ActiveDeserializationErrors.Value;
-            if (errors is not null)
-            {
-                errors[nameof(RecordCustomerPaymentRequest.PaymentDate)] = message;
-            }
-        }
     }
 
     public static IEndpointRouteBuilder MapCustomerPaymentEndpoints(this IEndpointRouteBuilder app)
@@ -251,6 +47,7 @@ public static class CustomerPaymentEndpoints
             ITenantDbContextFactory tenantDbContextFactory,
             IRecordCodeGenerator recordCodeGenerator,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
         {
             var accessDecision = CustomerPaymentRules.AuthorizePaymentRecorder(currentUser, companyId);
@@ -311,9 +108,12 @@ public static class CustomerPaymentEndpoints
                 return tenantError;
             }
 
-            await using var db = tenantDb!;
+            long? queuedLoyaltyRequestId = null;
+            IResult txResult;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            await using (var db = tenantDb!)
+            {
+                txResult = await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 // Acquire the Payment sequence application lock before taking Serializable key-range locks
                 // on CustomerPayments so concurrent payments maintain a strict global lock order and cannot
@@ -486,8 +286,18 @@ public static class CustomerPaymentEndpoints
                     ct);
                 await db.SaveChangesAsync(ct);
 
+                var queuedRequest = await loyaltyService.EnqueueCustomerRecalculationAsync(
+                    db,
+                    payment!.CustomerId,
+                    LoyaltyTriggerSources.PaymentCompleted,
+                    payment.PaymentCode,
+                    currentUser.UserId,
+                    notes: null,
+                    ct);
+
                 var summary = CustomerPaymentRules.CalculateBalanceSummary(offer!.OfferAmount, updatedOpportunityPayments);
                 await transaction.CommitAsync(ct);
+                queuedLoyaltyRequestId = queuedRequest.LoyaltyRecalculationRequestId;
 
                 var actorDirectory = await LoadCompanyActorDirectoryAsync(
                     masterDb,
@@ -508,7 +318,20 @@ public static class CustomerPaymentEndpoints
                 return Results.Created(
                     $"/companies/{companyId}/databases/{companyDatabaseId}/payments/{payment!.CustomerPaymentId}",
                     response);
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
+            }
+
+            if (queuedLoyaltyRequestId is > 0)
+            {
+                await loyaltyService.TryProcessRecalculationRequestPostCommitAsync(
+                    companyId,
+                    companyDatabaseId,
+                    queuedLoyaltyRequestId.Value,
+                    currentUser.UserId,
+                    CancellationToken.None);
+            }
+
+            return txResult;
         });
 
         // 2. Paginated list & search across payments (Admin: all company payments; Agent: own assigned customers only)
@@ -1133,6 +956,7 @@ public static class CustomerPaymentEndpoints
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
             HandleReversalAsync(
                 companyId,
@@ -1144,6 +968,7 @@ public static class CustomerPaymentEndpoints
                 masterDb,
                 tenantDbContextFactory,
                 auditRecorder,
+                loyaltyService,
                 cancellationToken))
             .RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -1157,6 +982,7 @@ public static class CustomerPaymentEndpoints
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
             HandleReversalAsync(
                 companyId,
@@ -1168,6 +994,7 @@ public static class CustomerPaymentEndpoints
                 masterDb,
                 tenantDbContextFactory,
                 auditRecorder,
+                loyaltyService,
                 cancellationToken))
             .RequireAuthorization(AuthPolicies.AdminOnly);
 
@@ -1184,6 +1011,7 @@ public static class CustomerPaymentEndpoints
         MasterCRMdbContext masterDb,
         ITenantDbContextFactory tenantDbContextFactory,
         IAuditLogRecorder auditRecorder,
+        ICustomerLoyaltyEvaluationService loyaltyService,
         CancellationToken cancellationToken)
     {
         var actorDecision = CustomerPaymentRules.AuthorizePaymentReversalActor(currentUser, companyId);
@@ -1214,9 +1042,12 @@ public static class CustomerPaymentEndpoints
             return tenantError;
         }
 
-        await using var db = tenantDb!;
+        long? queuedLoyaltyRequestId = null;
+        IResult txResult;
 
-        return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+        await using (var db = tenantDb!)
+        {
+            txResult = await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
         {
             var payment = await db.CustomerPayments
                 .Include(p => p.Customer)
@@ -1277,7 +1108,21 @@ public static class CustomerPaymentEndpoints
                 payment!.Offer.OfferAmount,
                 opportunityPayments);
 
+            var triggerSource = string.Equals(targetStatus, CustomerPaymentStatuses.Refunded, StringComparison.OrdinalIgnoreCase)
+                ? LoyaltyTriggerSources.PaymentRefunded
+                : LoyaltyTriggerSources.PaymentVoided;
+
+            var queuedRequest = await loyaltyService.EnqueueCustomerRecalculationAsync(
+                db,
+                payment!.CustomerId,
+                triggerSource,
+                payment.PaymentCode,
+                currentUser.UserId,
+                notes: null,
+                ct);
+
             await transaction.CommitAsync(ct);
+            queuedLoyaltyRequestId = queuedRequest.LoyaltyRecalculationRequestId;
 
             var effectiveAgent = !string.IsNullOrWhiteSpace(payment.Customer.Lead?.AssignedAgentUserId)
                 ? payment.Customer.Lead.AssignedAgentUserId!
@@ -1298,7 +1143,20 @@ public static class CustomerPaymentEndpoints
                 payment.Offer,
                 summary,
                 actorDirectory));
-        }, cancellationToken);
+        }, SerializableTransactionConfig, cancellationToken);
+        }
+
+        if (queuedLoyaltyRequestId is > 0)
+        {
+            await loyaltyService.TryProcessRecalculationRequestPostCommitAsync(
+                companyId,
+                companyDatabaseId,
+                queuedLoyaltyRequestId.Value,
+                currentUser.UserId,
+                CancellationToken.None);
+        }
+
+        return txResult;
     }
 
     private static IEnumerable<string?> CollectProjectionActorIds(IEnumerable<PaymentProjection> projections)
@@ -1501,131 +1359,6 @@ public static class CustomerPaymentEndpoints
             DealPaymentProgressStatus = summary.PaymentProgressStatus
         };
     }
-
-    private static async Task<IResult> ExecuteSerializableAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            IDbContextTransaction? transaction = null;
-            try
-            {
-                transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                await SafeRollbackAsync(transaction);
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationConflict(ex))
-            {
-                await SafeRollbackAsync(transaction);
-                await SafeDisposeTransactionAsync(transaction);
-                transaction = null;
-                await SafeCloseConnectionAsync(db);
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    break;
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            finally
-            {
-                if (transaction is not null)
-                {
-                    await SafeDisposeTransactionAsync(transaction);
-                }
-            }
-        }
-
-        return Results.Conflict(new
-        {
-            message = "The operation conflicted with a concurrent update. Please retry."
-        });
-    }
-
-    private static async Task SafeRollbackAsync(IDbContextTransaction? transaction)
-    {
-        if (transaction is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await transaction.RollbackAsync(CancellationToken.None);
-        }
-        catch
-        {
-            // Ignore rollback errors when the transaction was already rolled back or aborted by SQL Server.
-        }
-    }
-
-    private static async Task SafeDisposeTransactionAsync(IDbContextTransaction? transaction)
-    {
-        if (transaction is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await transaction.DisposeAsync();
-        }
-        catch
-        {
-            // Ignore dispose errors when a zombied transaction is torn down after SQL deadlock/abort.
-        }
-    }
-
-    private static async Task SafeCloseConnectionAsync(TenantCRMdbContext db)
-    {
-        try
-        {
-            await db.Database.CloseConnectionAsync();
-        }
-        catch
-        {
-            // Best-effort reset of pooled connection state between retry attempts.
-        }
-    }
-
-    private static bool ContainsSqlError(Exception? exception, params int[] errorNumbers)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is SqlException sqlEx)
-            {
-                if (Array.IndexOf(errorNumbers, sqlEx.Number) >= 0)
-                {
-                    return true;
-                }
-
-                foreach (SqlError error in sqlEx.Errors)
-                {
-                    if (Array.IndexOf(errorNumbers, error.Number) >= 0)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsTransientSerializationConflict(Exception ex) =>
-        ContainsSqlError(ex, SqlDeadlockErrorNumber, SqlLockTimeoutErrorNumber) ||
-        RecordCodeLockConcurrencyException.IsTransientException(ex);
 
     private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(
         ITenantDbContextFactory tenantDbContextFactory,

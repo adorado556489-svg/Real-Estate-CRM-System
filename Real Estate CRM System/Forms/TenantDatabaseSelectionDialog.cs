@@ -1,5 +1,5 @@
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -130,6 +130,7 @@ public sealed class TenantDatabaseSelectionDialog : Form
             AccessibleName = "Tenant database",
             TabIndex = 0,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbDatabases, this);
 
         PopulateDatabases();
 

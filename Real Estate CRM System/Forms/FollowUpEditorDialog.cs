@@ -1,6 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -17,7 +18,7 @@ public sealed class FollowUpEditorDialog : Form
         public override string ToString() => DisplayText;
     }
 
-    private readonly CrmApiClient _api;
+    private readonly FollowUpsController _controller;
     private readonly FollowUpAgendaItemDto? _existing;
     private readonly int? _preselectedLeadId;
     private readonly bool _needsLeadsLoad;
@@ -48,7 +49,18 @@ public sealed class FollowUpEditorDialog : Form
         CrmApiClient api,
         IReadOnlyList<LeadDto>? assignedLeads = null,
         int? preselectedLeadId = null)
-        : this(api, existing: null, isInternal: true)
+        : this(
+            new FollowUpsController(api ?? throw new ArgumentNullException(nameof(api))),
+            assignedLeads,
+            preselectedLeadId)
+    {
+    }
+
+    public FollowUpEditorDialog(
+        FollowUpsController controller,
+        IReadOnlyList<LeadDto>? assignedLeads = null,
+        int? preselectedLeadId = null)
+        : this(controller, existing: null, isInternal: true)
     {
         _preselectedLeadId = preselectedLeadId;
 
@@ -59,6 +71,7 @@ public sealed class FollowUpEditorDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbLead, this);
         _shell.BodyCanvas.Controls.Add(_cmbLead);
         _validation.AttachAutoClear(_cmbLead);
 
@@ -78,15 +91,22 @@ public sealed class FollowUpEditorDialog : Form
     }
 
     public FollowUpEditorDialog(CrmApiClient api, FollowUpAgendaItemDto existing)
-        : this(api, (FollowUpAgendaItemDto?)existing ?? throw new ArgumentNullException(nameof(existing)), isInternal: true)
+        : this(
+            new FollowUpsController(api ?? throw new ArgumentNullException(nameof(api))),
+            existing)
+    {
+    }
+
+    public FollowUpEditorDialog(FollowUpsController controller, FollowUpAgendaItemDto existing)
+        : this(controller, (FollowUpAgendaItemDto?)existing ?? throw new ArgumentNullException(nameof(existing)), isInternal: true)
     {
         LayoutControls();
     }
 
-    private FollowUpEditorDialog(CrmApiClient api, FollowUpAgendaItemDto? existing, bool isInternal = true)
+    private FollowUpEditorDialog(FollowUpsController controller, FollowUpAgendaItemDto? existing, bool isInternal = true)
     {
         _ = isInternal;
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _existing = existing;
 
         Text = existing is null ? "Schedule Follow-Up Activity" : $"Edit Follow-Up #{existing.FollowUpActivityId}";
@@ -130,6 +150,7 @@ public sealed class FollowUpEditorDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbStatus, this);
         _cmbStatus.Items.AddRange(FollowUpStatuses.All);
         SelectMatchingStatus(existing?.Status ?? FollowUpStatuses.Pending);
 
@@ -276,42 +297,26 @@ public sealed class FollowUpEditorDialog : Form
 
         try
         {
-            var leads = await _api.GetLeadsAsync(_dialogCts.Token);
-            if (IsDisposed)
+            var result = await _controller.LoadLeadsForEditorAsync(_dialogCts.Token);
+            if (IsDisposed || result.WasCanceled)
             {
                 return;
             }
 
-            PopulateLeadChoices(leads);
-        }
-        catch (OperationCanceledException) when (_dialogCts.IsCancellationRequested)
-        {
-            // Dialog closed while loading leads.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
+            if (result.SessionExpired)
             {
-                if (!IsDisposed)
-                {
-                    DialogResult = DialogResult.Cancel;
-                    Close();
-                }
-
+                DialogResult = DialogResult.Cancel;
+                Close();
                 return;
             }
 
-            if (!IsDisposed)
+            if (!result.Succeeded)
             {
-                ShowBanner(ex.Message, isError: true, showRetry: true);
+                ShowBanner(result.ErrorMessage ?? InputValidation.FriendlyUnexpectedLoadError("assigned leads"), isError: true, showRetry: true);
+                return;
             }
-        }
-        catch (Exception)
-        {
-            if (!IsDisposed)
-            {
-                ShowBanner(InputValidation.FriendlyUnexpectedLoadError("assigned leads"), isError: true, showRetry: true);
-            }
+
+            PopulateLeadChoices(result.Leads);
         }
         finally
         {
@@ -346,13 +351,15 @@ public sealed class FollowUpEditorDialog : Form
             Theme.TextPrimary);
 
         string subLine = "Assigned automatically to your Agent account. Due date uses your local timezone (stored in UTC); CompletedAt is server-managed.";
+        var subFont = Theme.GetFont(ThemeFont.Small, this);
+        int subH = Math.Max(this.Px(24), TextDraw.MeasureWrapped(subLine, subFont, width).Height + this.Px(4));
         TextDraw.Draw(
             g,
             subLine,
-            Theme.GetFont(ThemeFont.Small, this),
-            new Rectangle(pad, this.Px(44), width, this.Px(32)),
+            subFont,
+            new Rectangle(pad, this.Px(44), width, subH),
             Theme.TextSecondary,
-            TextFormatFlags.WordBreak | TextFormatFlags.Left);
+            TextDraw.WordWrapLeft);
 
         if (_cmbLead is not null)
         {
@@ -366,13 +373,13 @@ public sealed class FollowUpEditorDialog : Form
                 g,
                 $"Lead: {_existing.LeadCode} — {_existing.LeadFullName} ({_existing.LeadType} • {_existing.LeadStatus})",
                 Theme.GetFont(ThemeFont.BodySemibold, this),
-                new Rectangle(pad, this.Px(82), width, this.Px(22)),
+                new Rectangle(pad, this.Px(44) + subH + this.Px(6), width, this.Px(22)),
                 Theme.TextPrimary);
         }
 
         TextDraw.Draw(g, "Title *", lblFont, new Rectangle(_txtTitle.Left, _txtTitle.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Due Date & Time (Local) *", lblFont, new Rectangle(_dtpDueDate.Left, _dtpDueDate.Top - this.Px(19), this.Px(240), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Status *", lblFont, new Rectangle(_cmbStatus.Left, _cmbStatus.Top - this.Px(19), this.Px(180), this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Due Date & Time (Local) *", lblFont, new Rectangle(_dtpDueDate.Left, _dtpDueDate.Top - this.Px(19), _dtpDueDate.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Status *", lblFont, new Rectangle(_cmbStatus.Left, _cmbStatus.Top - this.Px(19), _cmbStatus.Width, this.Px(18)), Theme.TextSecondary);
         TextDraw.Draw(g, "Description (Optional)", lblFont, new Rectangle(_txtDescription.Left, _txtDescription.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
     }
 
@@ -380,8 +387,8 @@ public sealed class FollowUpEditorDialog : Form
     {
         int pad = this.Px(22);
         int btnH = this.Px(38);
-        int saveW = this.Px(152);
-        int cancelW = this.Px(102);
+        int saveW = GridStyler.MeasureButtonWidth(this, _btnSave, 152);
+        int cancelW = GridStyler.MeasureButtonWidth(this, _btnCancel, 102);
         int footerPadY = this.Px(14);
         int footerHeight = btnH + footerPadY * 2;
 
@@ -393,7 +400,9 @@ public sealed class FollowUpEditorDialog : Form
                 int halfW = (width - gap) / 2;
                 int halfLastW = width - halfW - gap;
 
-                int y = this.Px(104);
+                string subLine = "Assigned automatically to your Agent account. Due date uses your local timezone (stored in UTC); CompletedAt is server-managed.";
+                int subH = Math.Max(this.Px(24), TextDraw.MeasureWrapped(subLine, Theme.GetFont(ThemeFont.Small, this), width).Height + this.Px(4));
+                int y = this.Px(44) + subH + this.Px(24);
                 if (_cmbLead is not null)
                 {
                     _cmbLead.Bounds = new Rectangle(pad, y, width, this.Px(30));
@@ -453,7 +462,7 @@ public sealed class FollowUpEditorDialog : Form
             return;
         }
 
-        if (!_api.Session.IsAgent)
+        if (!_controller.IsAgent)
         {
             ShowBanner("Only Agents can create or modify follow-up activities.", isError: true, showRetry: false);
             return;
@@ -537,51 +546,47 @@ public sealed class FollowUpEditorDialog : Form
 
         try
         {
-            SavedFollowUp = _existing is null
-                ? await _api.CreateFollowUpAsync(leadId, dto, _dialogCts.Token)
-                : await _api.UpdateFollowUpAsync(leadId, _existing.FollowUpActivityId, dto, _dialogCts.Token);
+            var result = await _controller.SaveFollowUpAsync(
+                leadId,
+                _existing?.FollowUpActivityId,
+                dto,
+                _dialogCts.Token);
 
-            if (!IsDisposed)
+            if (IsDisposed || result.WasCanceled)
             {
-                DialogResult = DialogResult.OK;
-                Close();
-            }
-        }
-        catch (OperationCanceledException) when (_dialogCts.IsCancellationRequested)
-        {
-            // Dialog closed while saving.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                if (!IsDisposed)
-                {
-                    DialogResult = DialogResult.Cancel;
-                    Close();
-                }
-
                 return;
             }
 
-            if (!IsDisposed)
+            if (result.SessionExpired)
             {
-                _validation.ApplyApiFieldErrors(ex, new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase)
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                if (result.ApiError is not null)
                 {
-                    ["Title"] = _txtTitle,
-                    ["DueDate"] = _dtpDueDate,
-                    ["Status"] = _cmbStatus,
-                    ["Description"] = _txtDescription,
-                });
-                ShowBanner(ex.Message, isError: true, showRetry: false);
+                    _validation.ApplyApiFieldErrors(result.ApiError, new Dictionary<string, Control>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        ["Title"] = _txtTitle,
+                        ["DueDate"] = _dtpDueDate,
+                        ["Status"] = _cmbStatus,
+                        ["Description"] = _txtDescription,
+                    });
+                }
+
+                ShowBanner(
+                    result.ErrorMessage ?? InputValidation.FriendlyUnexpectedSaveError("saving this follow-up activity"),
+                    isError: true,
+                    showRetry: false);
+                return;
             }
-        }
-        catch (Exception)
-        {
-            if (!IsDisposed)
-            {
-                ShowBanner(InputValidation.FriendlyUnexpectedSaveError("saving this follow-up activity"), isError: true, showRetry: false);
-            }
+
+            SavedFollowUp = result.FollowUp;
+            DialogResult = DialogResult.OK;
+            Close();
         }
         finally
         {

@@ -5,6 +5,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.domain.entities;
 using RealEstate.IntegrationTests.Infrastructure;
@@ -131,7 +132,7 @@ public sealed class LeadConversionIntegrationTests
     }
 
     private static void AssertCustomerMatchesLead(
-        CustomerEndpoints.CustomerResponse customer,
+        CustomerResponse customer,
         Lead sourceLead,
         string expectedAgentUserId,
         string expectedConvertedByUserId)
@@ -204,7 +205,7 @@ public sealed class LeadConversionIntegrationTests
         var buyerConvertResponse = await agentClient.PostAsync($"{LeadsBasePath}/{buyerLead.LeadId}/convert", content: null);
         Assert.Equal(HttpStatusCode.Created, buyerConvertResponse.StatusCode);
 
-        var buyerCustomer = await buyerConvertResponse.Content.ReadFromJsonAsync<CustomerEndpoints.CustomerResponse>(JsonOptions);
+        var buyerCustomer = await buyerConvertResponse.Content.ReadFromJsonAsync<CustomerResponse>(JsonOptions);
         Assert.NotNull(buyerCustomer);
         Assert.NotNull(buyerConvertResponse.Headers.Location);
         Assert.EndsWith(
@@ -216,7 +217,7 @@ public sealed class LeadConversionIntegrationTests
         var sellerConvertResponse = await agentClient.PostAsync($"{LeadsBasePath}/{sellerLead.LeadId}/convert", content: null);
         Assert.Equal(HttpStatusCode.Created, sellerConvertResponse.StatusCode);
 
-        var sellerCustomer = await sellerConvertResponse.Content.ReadFromJsonAsync<CustomerEndpoints.CustomerResponse>(JsonOptions);
+        var sellerCustomer = await sellerConvertResponse.Content.ReadFromJsonAsync<CustomerResponse>(JsonOptions);
         Assert.NotNull(sellerCustomer);
         Assert.NotNull(sellerConvertResponse.Headers.Location);
         Assert.EndsWith(
@@ -226,7 +227,7 @@ public sealed class LeadConversionIntegrationTests
         AssertCustomerMatchesLead(sellerCustomer, sellerLead, agentA.UserId, agentA.UserId);
         Assert.NotEqual(buyerCustomer.CustomerCode, sellerCustomer.CustomerCode);
 
-        var fetchedLead = await adminClient.GetFromJsonAsync<LeadEndpoints.LeadResponse>($"{LeadsBasePath}/{buyerLead.LeadId}", JsonOptions);
+        var fetchedLead = await adminClient.GetFromJsonAsync<LeadResponse>($"{LeadsBasePath}/{buyerLead.LeadId}", JsonOptions);
         Assert.NotNull(fetchedLead);
         Assert.True(fetchedLead!.IsConverted);
         Assert.Equal(buyerCustomer.CustomerId, fetchedLead.CustomerId);
@@ -246,7 +247,7 @@ public sealed class LeadConversionIntegrationTests
         var archiveResponse = await agentClient.PatchAsync($"{LeadsBasePath}/{buyerLead.LeadId}/archive", content: null);
         Assert.Equal(HttpStatusCode.Conflict, archiveResponse.StatusCode);
 
-        var changeTypePayload = new LeadEndpoints.UpdateLeadRequest
+        var changeTypePayload = new UpdateLeadRequest
         {
             LeadCode = buyerLead.LeadCode,
             LeadType = LeadTypes.Seller,
@@ -332,7 +333,7 @@ public sealed class LeadConversionIntegrationTests
 
         var convertOk = await agent1Client.PostAsync($"{LeadsBasePath}/{lead1.LeadId}/convert", null);
         Assert.Equal(HttpStatusCode.Created, convertOk.StatusCode);
-        var created = await convertOk.Content.ReadFromJsonAsync<CustomerEndpoints.CustomerResponse>(JsonOptions);
+        var created = await convertOk.Content.ReadFromJsonAsync<CustomerResponse>(JsonOptions);
         Assert.NotNull(created);
 
         Assert.Equal(HttpStatusCode.OK, (await adminAClient.GetAsync($"{CustomersBasePath}/{created!.CustomerId}")).StatusCode);
@@ -341,7 +342,7 @@ public sealed class LeadConversionIntegrationTests
         Assert.Equal(HttpStatusCode.Forbidden, (await agent2Client.GetAsync($"{CustomersBasePath}/by-lead/{lead1.LeadId}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await companyBAdminClient.GetAsync($"{CustomersBasePath}/{created.CustomerId}")).StatusCode);
 
-        var agent2List = await agent2Client.GetFromJsonAsync<CustomerEndpoints.PaginatedCustomersResponse>(CustomersBasePath, JsonOptions);
+        var agent2List = await agent2Client.GetFromJsonAsync<PaginatedCustomersResponse>(CustomersBasePath, JsonOptions);
         Assert.NotNull(agent2List);
         Assert.DoesNotContain(agent2List!.Items, c => c.CustomerId == created.CustomerId);
     }
@@ -362,16 +363,16 @@ public sealed class LeadConversionIntegrationTests
         var convertResponse = await agent1Client.PostAsync($"{LeadsBasePath}/{lead.LeadId}/convert", content: null);
         Assert.Equal(HttpStatusCode.Created, convertResponse.StatusCode);
 
-        var created = await convertResponse.Content.ReadFromJsonAsync<CustomerEndpoints.CustomerResponse>(JsonOptions);
+        var created = await convertResponse.Content.ReadFromJsonAsync<CustomerResponse>(JsonOptions);
         Assert.NotNull(created);
         Assert.Equal(agent1.UserId, created!.ConvertedByUserId);
 
         var assignResponse = await adminAClient.PatchAsJsonAsync(
             $"{LeadsBasePath}/{lead.LeadId}/assign",
-            new LeadEndpoints.AssignLeadRequest { AssignedAgentUserId = agent2.UserId });
+            new AssignLeadRequest { AssignedAgentUserId = agent2.UserId });
 
         Assert.Equal(HttpStatusCode.OK, assignResponse.StatusCode);
-        var reassignedLead = await assignResponse.Content.ReadFromJsonAsync<LeadEndpoints.LeadResponse>(JsonOptions);
+        var reassignedLead = await assignResponse.Content.ReadFromJsonAsync<LeadResponse>(JsonOptions);
         Assert.NotNull(reassignedLead);
         Assert.Equal(agent2.UserId, reassignedLead!.AssignedAgentUserId);
 
@@ -390,13 +391,13 @@ public sealed class LeadConversionIntegrationTests
         Assert.Equal(HttpStatusCode.Forbidden, (await agent1Client.GetAsync($"{CustomersBasePath}/{created.CustomerId}")).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await agent1Client.GetAsync($"{CustomersBasePath}/by-lead/{lead.LeadId}")).StatusCode);
 
-        var agent1List = await agent1Client.GetFromJsonAsync<CustomerEndpoints.PaginatedCustomersResponse>(CustomersBasePath, JsonOptions);
+        var agent1List = await agent1Client.GetFromJsonAsync<PaginatedCustomersResponse>(CustomersBasePath, JsonOptions);
         Assert.NotNull(agent1List);
         Assert.DoesNotContain(agent1List!.Items, c => c.CustomerId == created.CustomerId);
 
         var agent2GetResponse = await agent2Client.GetAsync($"{CustomersBasePath}/{created.CustomerId}");
         Assert.Equal(HttpStatusCode.OK, agent2GetResponse.StatusCode);
-        var agent2Customer = await agent2GetResponse.Content.ReadFromJsonAsync<CustomerEndpoints.CustomerResponse>(JsonOptions);
+        var agent2Customer = await agent2GetResponse.Content.ReadFromJsonAsync<CustomerResponse>(JsonOptions);
         Assert.NotNull(agent2Customer);
         Assert.Equal(agent2.UserId, agent2Customer!.AssignedAgentUserId);
         Assert.Equal(agent1.UserId, agent2Customer.ConvertedByUserId);
@@ -404,7 +405,7 @@ public sealed class LeadConversionIntegrationTests
 
         Assert.Equal(HttpStatusCode.OK, (await agent2Client.GetAsync($"{CustomersBasePath}/by-lead/{lead.LeadId}")).StatusCode);
 
-        var agent2List = await agent2Client.GetFromJsonAsync<CustomerEndpoints.PaginatedCustomersResponse>(CustomersBasePath, JsonOptions);
+        var agent2List = await agent2Client.GetFromJsonAsync<PaginatedCustomersResponse>(CustomersBasePath, JsonOptions);
         Assert.NotNull(agent2List);
         Assert.Contains(agent2List!.Items, c => c.CustomerId == created.CustomerId);
     }

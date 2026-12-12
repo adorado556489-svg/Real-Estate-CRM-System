@@ -1,4 +1,4 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Styling;
 using Xunit;
 
 namespace RealEstate.UnitTests;

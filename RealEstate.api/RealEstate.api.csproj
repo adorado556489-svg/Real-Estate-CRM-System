@@ -29,6 +29,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="RealEstate.UnitTests" />
+    <InternalsVisibleTo Include="RealEstate.IntegrationTests" />
   </ItemGroup>
 
   <ItemGroup>

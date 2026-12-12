@@ -10,8 +10,10 @@ namespace RealEstate.desktop.Controls;
 public class CardPanel : Panel
 {
     private readonly CardActionLink _link = new() { Visible = false };
+    private readonly ToolTip _toolTip = new();
     private string _title = string.Empty;
     private string _subtitle = string.Empty;
+    private string _lastToolTipText = string.Empty;
     private int _contentInset = Theme.Metrics.CardInset;
     private bool _showAccentStrip = true;
 
@@ -122,7 +124,37 @@ public class CardPanel : Panel
         if (_link.Visible)
         {
             var size = _link.GetIdealSize();
-            _link.Bounds = new Rectangle(Width - this.Px(12) - size.Width, this.Px(15), size.Width, size.Height);
+            int maxW = Math.Max(this.Px(40), Width - this.Px(24));
+            int linkW = Math.Min(size.Width, maxW);
+            _link.Bounds = new Rectangle(Width - this.Px(12) - linkW, this.Px(15), linkW, size.Height);
+        }
+
+        UpdateHeaderToolTip();
+    }
+
+    private void UpdateHeaderToolTip()
+    {
+        if (IsDisposed || Width <= 0 || !HasHeader)
+        {
+            return;
+        }
+
+        int inset = this.Px(Theme.Metrics.CardInset);
+        int titleRight = _link.Visible ? _link.Left - this.Px(8) : Width - inset;
+        int titleWidth = Math.Max(0, titleRight - inset);
+        int subtitleWidth = Math.Max(0, Width - inset * 2);
+
+        bool titleClipped = _title.Length > 0 && TextDraw.Measure(_title, Theme.GetFont(ThemeFont.CardTitle, this)).Width > titleWidth;
+        bool subtitleClipped = _subtitle.Length > 0 && TextDraw.Measure(_subtitle, Theme.GetFont(ThemeFont.Small, this)).Width > subtitleWidth;
+
+        string nextTip = (titleClipped || subtitleClipped)
+            ? (_subtitle.Length > 0 ? $"{_title}\n{_subtitle}" : _title)
+            : string.Empty;
+
+        if (!string.Equals(nextTip, _lastToolTipText, StringComparison.Ordinal))
+        {
+            _lastToolTipText = nextTip;
+            _toolTip.SetToolTip(this, string.IsNullOrEmpty(nextTip) ? null : nextTip);
         }
     }
 
@@ -137,13 +169,14 @@ public class CardPanel : Panel
         }
 
         int inset = this.Px(Theme.Metrics.CardInset);
-        int right = _link.Visible ? _link.Left - this.Px(8) : Width - inset;
-        int textWidth = Math.Max(0, right - inset);
+        int titleRight = _link.Visible ? _link.Left - this.Px(8) : Width - inset;
+        int titleWidth = Math.Max(0, titleRight - inset);
+        int subtitleWidth = Math.Max(0, Width - inset * 2);
 
         TextDraw.Draw(g, _title, Theme.GetFont(ThemeFont.CardTitle, this),
-            new Rectangle(inset, this.Px(16), textWidth, this.Px(24)), Theme.TextPrimary);
+            new Rectangle(inset, this.Px(15), titleWidth, this.Px(25)), Theme.TextPrimary);
         TextDraw.Draw(g, _subtitle, Theme.GetFont(ThemeFont.Small, this),
-            new Rectangle(inset, this.Px(41), textWidth, this.Px(18)), Theme.TextSecondary);
+            new Rectangle(inset, this.Px(41), subtitleWidth, this.Px(19)), Theme.TextSecondary);
 
         int dividerY = this.Px(68);
         if (Width > inset * 2 && Height > dividerY)
@@ -158,5 +191,15 @@ public class CardPanel : Panel
         base.OnDpiChangedAfterParent(e);
         PerformLayout();
         Invalidate();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _toolTip.Dispose();
+        }
+
+        base.Dispose(disposing);
     }
 }

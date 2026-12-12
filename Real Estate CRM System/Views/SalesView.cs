@@ -1,4 +1,4 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
@@ -44,26 +44,26 @@ public sealed class SalesView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] OppColumnSpecs =
     [
-        new("Code", 110, 84f),
-        new("Title", 122, 148f),
-        new("Lead", 104, 108f),
-        new("Property", 120, 148f),
-        new("Stage", 126, 106f),
-        new("Value", 132, 122f),
-        new("Agent", 94, 94f),
-        new("CloseDate", 96, 84f),
+        new("Code", 122, 90f),
+        new("Title", 162, 154f),
+        new("Lead", 142, 118f),
+        new("Property", 162, 152f),
+        new("Stage", 138, 112f),
+        new("Value", 144, 126f),
+        new("Agent", 132, 102f),
+        new("CloseDate", 118, 92f),
     ];
 
     private static readonly GridColumnSpec[] OfferColumnSpecs =
     [
-        new("Code", 118, 104f),
-        new("Amount", 114, 102f),
-        new("Status", 104, 84f),
-        new("Financing", 104, 90f),
-        new("Expiration", 98, 82f),
-        new("Closing", 98, 84f),
-        new("Submitted", 144, 144f),
-        new("Notes", 140, 160f),
+        new("Code", 124, 106f),
+        new("Amount", 134, 108f),
+        new("Status", 120, 90f),
+        new("Financing", 128, 96f),
+        new("Expiration", 118, 88f),
+        new("Closing", 118, 88f),
+        new("Submitted", 164, 148f),
+        new("Notes", 172, 168f),
     ];
 
     // -----------------------------------------------------------------------
@@ -502,12 +502,17 @@ public sealed class SalesView : UserControl, IScrollHost
     // =======================================================================
     // Control Factories & Grid Columns
     // =======================================================================
-    private static ComboBox CreateDropdown() => new()
+    private ComboBox CreateDropdown()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
-        BackColor = Theme.White,
-        ForeColor = Theme.TextPrimary,
-    };
+        var combo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Theme.White,
+            ForeColor = Theme.TextPrimary,
+        };
+        GridStyler.ConfigureAutoDropDownWidth(combo, this);
+        return combo;
+    }
 
     private BufferedPanel CreateBorderedStrip()
     {

@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain;
 using RealEstate.infrastructure.data;
@@ -10,86 +11,6 @@ namespace RealEstate.api.Endpoints;
 
 public static class AuditLogEndpoints
 {
-    public sealed class AuditLogActorOptionResponse
-    {
-        public required string UserId { get; init; }
-
-        public required string DisplayName { get; init; }
-
-        public string? Email { get; init; }
-    }
-
-    public sealed class AuditLogListItemResponse
-    {
-        public required long AuditLogId { get; init; }
-
-        public required string ActorUserId { get; init; }
-
-        public required string ActorDisplayName { get; init; }
-
-        public string? ActorEmail { get; init; }
-
-        public string? ActorRole { get; init; }
-
-        public required string Action { get; init; }
-
-        public required string EntityType { get; init; }
-
-        public required string EntityId { get; init; }
-
-        public string? EntityDisplayLabel { get; init; }
-
-        public required string Description { get; init; }
-
-        public bool HasFieldChanges { get; init; }
-
-        public required DateTime CreatedAtUtc { get; init; }
-    }
-
-    public sealed class AuditLogDetailResponse
-    {
-        public required long AuditLogId { get; init; }
-
-        public required string ActorUserId { get; init; }
-
-        public required string ActorDisplayName { get; init; }
-
-        public string? ActorEmail { get; init; }
-
-        public string? ActorRole { get; init; }
-
-        public required string Action { get; init; }
-
-        public required string EntityType { get; init; }
-
-        public required string EntityId { get; init; }
-
-        public string? EntityDisplayLabel { get; init; }
-
-        public required string Description { get; init; }
-
-        public string? OldValues { get; init; }
-
-        public string? NewValues { get; init; }
-
-        public required DateTime CreatedAtUtc { get; init; }
-    }
-
-    public sealed class PaginatedAuditLogsResponse
-    {
-        public required IReadOnlyList<AuditLogListItemResponse> Items { get; init; }
-
-        public required int Page { get; init; }
-
-        public required int PageSize { get; init; }
-
-        public required int TotalCount { get; init; }
-
-        public required int TotalPages { get; init; }
-
-        public required IReadOnlyList<AuditLogActorOptionResponse> AvailableActors { get; init; }
-    }
-
     public static IEndpointRouteBuilder MapAuditLogEndpoints(this IEndpointRouteBuilder app)
     {
         var auditLogs = app.MapGroup("/companies/{companyId:int}/databases/{companyDatabaseId:int}/audit-logs")
@@ -138,7 +59,7 @@ public static class AuditLogEndpoints
                 });
             }
 
-            var (createdDb, tenantError) = await CreateTenantDbAsync(
+            var (createdDb, tenantError) = await TenantEndpointHelper.CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
             if (tenantError is not null)
             {
@@ -247,7 +168,7 @@ public static class AuditLogEndpoints
                 });
             }
 
-            var (createdDb, tenantError) = await CreateTenantDbAsync(
+            var (createdDb, tenantError) = await TenantEndpointHelper.CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
             if (tenantError is not null)
             {
@@ -354,66 +275,6 @@ public static class AuditLogEndpoints
             .OrderBy(x => x.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ThenBy(x => x.UserId, StringComparer.Ordinal)
             .ToList();
-    }
-
-    private static async Task<(TenantCRMdbContext? Db, IResult? Error)> CreateTenantDbAsync(
-        ITenantDbContextFactory tenantDbContextFactory,
-        int companyId,
-        int companyDatabaseId,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var tenantDb = await tenantDbContextFactory.CreateDbContextAsync(
-                companyId,
-                companyDatabaseId,
-                cancellationToken);
-            return (tenantDb, null);
-        }
-        catch (TenantAuthenticationRequiredException)
-        {
-            return (null, Results.Unauthorized());
-        }
-        catch (TenantAccessForbiddenException)
-        {
-            return (null, Results.Json(
-                new { message = "Forbidden: you do not have permission to access resources belonging to another company." },
-                statusCode: StatusCodes.Status403Forbidden));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("No active tenant database registration", StringComparison.Ordinal))
-        {
-            return (null, Results.NotFound(new
-            {
-                message = "The requested tenant database registration does not exist or is inactive."
-            }));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Multiple active tenant database registrations", StringComparison.Ordinal))
-        {
-            return (null, Results.BadRequest(new
-            {
-                message = "Multiple active tenant database registrations exist for this company. Specify an explicit companyDatabaseId."
-            }));
-        }
-        catch (TenantConfigurationException)
-        {
-            return (null, Results.Json(
-                new { message = "Tenant database configuration is incomplete or unavailable." },
-                statusCode: StatusCodes.Status500InternalServerError));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("is not configured under", StringComparison.Ordinal) ||
-                                                   ex.Message.Contains("is missing on tenant database registration", StringComparison.Ordinal))
-        {
-            return (null, Results.Json(
-                new { message = "Tenant database configuration is incomplete or unavailable." },
-                statusCode: StatusCodes.Status500InternalServerError));
-        }
-        catch (InvalidOperationException)
-        {
-            return (null, Results.BadRequest(new
-            {
-                message = "Unable to resolve the target tenant database request."
-            }));
-        }
     }
 
     private static IResult ToHttpResult(AuditLogRules.AuditDecision decision)

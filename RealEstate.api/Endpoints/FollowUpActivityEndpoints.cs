@@ -1,8 +1,6 @@
-using System.Data;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -13,85 +11,13 @@ namespace RealEstate.api.Endpoints;
 
 public static class FollowUpActivityEndpoints
 {
-    private const int MaxSerializableRetries = 3;
-    private const int SqlDeadlockErrorNumber = 1205;
+    private static readonly SerializableTransactionOptions SerializableTransactionConfig =
+        SerializableTransactionOptions.ForEntity("follow-up activity");
     private const int DefaultAgendaPage = 1;
     private const int DefaultAgendaPageSize = 25;
     private const int MaxAgendaPageSize = 100;
-
-    // Client-editable fields for creating a follow-up activity.
-    // Server-controlled fields (FollowUpActivityId, LeadId, CompletedAt, CreatedAt) are excluded.
-    public sealed class CreateFollowUpActivityRequest
-    {
-        public string? Title { get; set; }
-
-        public string? Description { get; set; }
-
-        public DateTime? DueDate { get; set; }
-
-        public string? Status { get; set; } = FollowUpStatuses.Pending;
-
-        public string? AssignedAgentUserId { get; set; }
-    }
-
-    // Client-editable fields for updating an existing follow-up activity.
-    // Server-controlled fields (FollowUpActivityId, LeadId, CompletedAt, CreatedAt) are excluded.
-    public sealed class UpdateFollowUpActivityRequest
-    {
-        public string? Title { get; set; }
-
-        public string? Description { get; set; }
-
-        public DateTime? DueDate { get; set; }
-
-        public string? Status { get; set; }
-
-        public string? AssignedAgentUserId { get; set; }
-    }
-
-    public sealed class UpdateFollowUpStatusRequest
-    {
-        public string? Status { get; set; }
-    }
-
-    public sealed class FollowUpActivityResponse
-    {
-        public required int FollowUpActivityId { get; init; }
-        public required int LeadId { get; init; }
-        public required string Title { get; init; }
-        public string? Description { get; init; }
-        public required DateTime DueDate { get; init; }
-        public required string Status { get; init; }
-        public DateTime? CompletedAt { get; init; }
-        public string? AssignedAgentUserId { get; init; }
-        public required DateTime CreatedAt { get; init; }
-    }
-
-    public sealed class FollowUpAgendaItemResponse
-    {
-        public required int FollowUpActivityId { get; init; }
-        public required int LeadId { get; init; }
-        public required string Title { get; init; }
-        public string? Description { get; init; }
-        public required DateTime DueDate { get; init; }
-        public required string Status { get; init; }
-        public DateTime? CompletedAt { get; init; }
-        public string? AssignedAgentUserId { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public required string LeadCode { get; init; }
-        public required string LeadFullName { get; init; }
-        public required string LeadType { get; init; }
-        public required string LeadStatus { get; init; }
-    }
-
-    public sealed class PaginatedFollowUpAgendaResponse
-    {
-        public required IReadOnlyList<FollowUpAgendaItemResponse> Items { get; init; }
-        public required int Page { get; init; }
-        public required int PageSize { get; init; }
-        public required int TotalCount { get; init; }
-        public required int TotalPages { get; init; }
-    }
+    private const string AgentOnlyForbiddenMessage = "Forbidden: only Agents can create, update, or delete follow-up activities.";
+    private const string AgentEligibilityPurpose = "follow-up assignment";
 
     private sealed class FollowUpAgendaProjection
     {
@@ -140,7 +66,7 @@ public static class FollowUpActivityEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -163,7 +89,7 @@ public static class FollowUpActivityEndpoints
             if (suppliedAgentId is not null &&
                 !string.Equals(suppliedAgentId, currentUser.UserId, StringComparison.Ordinal))
             {
-                return Forbidden("AssignedAgentUserId cannot differ from the authenticated Agent's user ID.");
+                return CompanyAgentAccessHelper.Forbidden("AssignedAgentUserId cannot differ from the authenticated Agent's user ID.");
             }
 
             var effectiveAgentUserId = currentUser.UserId!;
@@ -179,10 +105,11 @@ public static class FollowUpActivityEndpoints
                 return Results.BadRequest(new { message = "Validation failed.", errors });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 effectiveAgentUserId,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -200,7 +127,7 @@ public static class FollowUpActivityEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateLeadAccessAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -252,7 +179,7 @@ public static class FollowUpActivityEndpoints
                     $"/companies/{companyId}/databases/{companyDatabaseId}/leads/{leadId}/follow-ups/{activity.FollowUpActivityId}",
                     ToResponse(activity)
                 );
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 2. List follow-up activities for a specific lead (Admin: read-only all; Agent: own assigned lead only)
@@ -264,7 +191,7 @@ public static class FollowUpActivityEndpoints
             ITenantDbContextFactory tenantDbContextFactory,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyCompanyMemberAccess(currentUser, companyId);
             if (accessError is not null)
             {
                 return accessError;
@@ -314,7 +241,7 @@ public static class FollowUpActivityEndpoints
             ITenantDbContextFactory tenantDbContextFactory,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyCompanyMemberAccess(currentUser, companyId);
             if (accessError is not null)
             {
                 return accessError;
@@ -374,7 +301,7 @@ public static class FollowUpActivityEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -397,7 +324,7 @@ public static class FollowUpActivityEndpoints
             if (suppliedAgentId is not null &&
                 !string.Equals(suppliedAgentId, currentUser.UserId, StringComparison.Ordinal))
             {
-                return Forbidden("AssignedAgentUserId cannot differ from the authenticated Agent's user ID.");
+                return CompanyAgentAccessHelper.Forbidden("AssignedAgentUserId cannot differ from the authenticated Agent's user ID.");
             }
 
             var effectiveAgentUserId = currentUser.UserId!;
@@ -413,10 +340,11 @@ public static class FollowUpActivityEndpoints
                 return Results.BadRequest(new { message = "Validation failed.", errors });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 effectiveAgentUserId,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -434,7 +362,7 @@ public static class FollowUpActivityEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateLeadAccessAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -501,7 +429,7 @@ public static class FollowUpActivityEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.Ok(ToResponse(activity));
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 5. Update the activity status and manage CompletedAt (Agent only; parent lead must belong to authenticated Agent)
@@ -517,7 +445,7 @@ public static class FollowUpActivityEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -549,10 +477,11 @@ public static class FollowUpActivityEndpoints
                 });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 currentUser.UserId!,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -570,7 +499,7 @@ public static class FollowUpActivityEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateLeadAccessAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -625,7 +554,7 @@ public static class FollowUpActivityEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.Ok(ToResponse(activity));
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 6. Delete a follow-up activity (Agent only; parent lead must belong to authenticated Agent)
@@ -640,7 +569,7 @@ public static class FollowUpActivityEndpoints
             IAuditLogRecorder auditRecorder,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyAgentAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyAgentAccess(currentUser, companyId, AgentOnlyForbiddenMessage);
             if (accessError is not null)
             {
                 return accessError;
@@ -654,10 +583,11 @@ public static class FollowUpActivityEndpoints
                 });
             }
 
-            var agentError = await ValidateAgentEligibilityAsync(
+            var agentError = await CompanyAgentAccessHelper.ValidateAgentEligibilityAsync(
                 masterDb,
                 companyId,
                 currentUser.UserId!,
+                AgentEligibilityPurpose,
                 cancellationToken);
 
             if (agentError is not null)
@@ -675,7 +605,7 @@ public static class FollowUpActivityEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(db, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(db, async (transaction, ct) =>
             {
                 var leadError = await ValidateLeadAccessAsync(db, leadId, currentUser, forWrite: true, ct);
                 if (leadError is not null)
@@ -723,7 +653,7 @@ public static class FollowUpActivityEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.NoContent();
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         var agenda = app.MapGroup(
@@ -748,7 +678,7 @@ public static class FollowUpActivityEndpoints
             ITenantDbContextFactory tenantDbContextFactory,
             CancellationToken cancellationToken) =>
         {
-            var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
+            var accessError = CompanyAgentAccessHelper.VerifyCompanyMemberAccess(currentUser, companyId);
             if (accessError is not null)
             {
                 return accessError;
@@ -767,7 +697,7 @@ public static class FollowUpActivityEndpoints
                 trimmedAssignedAgentUserId is not null &&
                 !string.Equals(trimmedAssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
             {
-                return Forbidden("Forbidden: Agents can only view follow-up activities for their own assigned leads.");
+                return CompanyAgentAccessHelper.Forbidden("Forbidden: Agents can only view follow-up activities for their own assigned leads.");
             }
 
             var errors = new Dictionary<string, string>();
@@ -960,50 +890,6 @@ public static class FollowUpActivityEndpoints
         return app;
     }
 
-    private static IResult? VerifyCompanyMemberAccess(
-        IAuthenticatedUserAccessor currentUser,
-        int routeCompanyId)
-    {
-        if (currentUser is null ||
-            !currentUser.IsAuthenticated ||
-            string.IsNullOrWhiteSpace(currentUser.UserId) ||
-            !currentUser.CompanyId.HasValue ||
-            (!currentUser.IsAdmin && !currentUser.IsAgent))
-        {
-            return Results.Unauthorized();
-        }
-
-        if (currentUser.CompanyId.Value != routeCompanyId)
-        {
-            return Forbidden("Forbidden: you do not have permission to access resources belonging to another company.");
-        }
-
-        return null;
-    }
-
-    private static IResult? VerifyAgentAccess(
-        IAuthenticatedUserAccessor currentUser,
-        int routeCompanyId)
-    {
-        var memberError = VerifyCompanyMemberAccess(currentUser, routeCompanyId);
-        if (memberError is not null)
-        {
-            return memberError;
-        }
-
-        if (!currentUser.IsAgent)
-        {
-            return Forbidden("Forbidden: only Agents can create, update, or delete follow-up activities.");
-        }
-
-        return null;
-    }
-
-    private static IResult Forbidden(string message) =>
-        Results.Json(
-            new { message },
-            statusCode: StatusCodes.Status403Forbidden);
-
     // Follow-up activities are allowed for both Buyer and Seller leads as long as the lead exists and is active.
     private static async Task<IResult?> ValidateLeadAccessAsync(
         TenantCRMdbContext db,
@@ -1034,7 +920,7 @@ public static class FollowUpActivityEndpoints
         if (currentUser.IsAgent &&
             !string.Equals(lead.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
         {
-            return Forbidden("Forbidden: you can only access follow-up activities for leads assigned to you.");
+            return CompanyAgentAccessHelper.Forbidden("Forbidden: you can only access follow-up activities for leads assigned to you.");
         }
 
         if (forWrite &&
@@ -1044,143 +930,6 @@ public static class FollowUpActivityEndpoints
             return Results.Conflict(new
             {
                 message = $"Cannot modify follow-up activities for Lead {leadId} because its status is '{lead.Status}'."
-            });
-        }
-
-        return null;
-    }
-
-    private static async Task<IResult> ExecuteSerializableAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            try
-            {
-                await using var transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "Concurrency conflict: another concurrent update modified the follow-up activity or related records. Please retry."
-                    });
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Concurrency conflict: the follow-up activity was modified concurrently."
-                });
-            }
-            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Unable to save the follow-up activity update due to a database constraint conflict."
-                });
-            }
-        }
-
-        return Results.Conflict(new
-        {
-            message = "Concurrency conflict: unable to complete the follow-up activity update due to concurrent modifications."
-        });
-    }
-
-    private static bool IsTransientSerializationDeadlock(Exception ex) =>
-        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
-        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
-
-    private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
-
-    // Follows LeadEndpoints.cs: verifies that the target MasterCRM user exists, belongs to the
-    // specified company, is active, is not currently locked out, and holds the Agent role.
-    private static async Task<IResult?> ValidateAgentEligibilityAsync(
-        MasterCRMdbContext masterDb,
-        int companyId,
-        string agentUserId,
-        CancellationToken cancellationToken)
-    {
-        var normalizedAgentRole = AppRoles.Agent.ToUpperInvariant();
-
-        var user = await masterDb.Users
-            .AsNoTracking()
-            .Where(u => u.Id == agentUserId)
-            .Select(u => new
-            {
-                u.Id,
-                u.CompanyId,
-                u.IsActive,
-                u.LockoutEnabled,
-                u.LockoutEnd,
-                HasAgentRole = masterDb.UserRoles.Any(ur =>
-                    ur.UserId == u.Id &&
-                    masterDb.Roles.Any(r =>
-                        r.Id == ur.RoleId &&
-                        (r.NormalizedName == normalizedAgentRole || r.Name == AppRoles.Agent)))
-            })
-            .FirstOrDefaultAsync(cancellationToken);
-
-        if (user is null)
-        {
-            return Results.NotFound(new
-            {
-                message = $"Agent user with ID '{agentUserId}' does not exist."
-            });
-        }
-
-        if (user.CompanyId != companyId)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' does not belong to Company {companyId} and is not eligible for follow-up assignment."
-            });
-        }
-
-        if (!user.IsActive)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' is inactive and is not eligible for follow-up assignment."
-            });
-        }
-
-        if (user.LockoutEnabled && user.LockoutEnd.HasValue && user.LockoutEnd.Value > DateTimeOffset.UtcNow)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' is currently locked out and is not eligible for follow-up assignment."
-            });
-        }
-
-        if (!user.HasAgentRole)
-        {
-            return Results.BadRequest(new
-            {
-                message = $"User '{agentUserId}' does not have the '{AppRoles.Agent}' role and is not eligible for follow-up assignment."
             });
         }
 
@@ -1208,7 +957,7 @@ public static class FollowUpActivityEndpoints
         }
         catch (TenantAccessForbiddenException)
         {
-            return (null, Forbidden("Forbidden: you do not have permission to access resources belonging to another company."));
+            return (null, CompanyAgentAccessHelper.Forbidden("Forbidden: you do not have permission to access resources belonging to another company."));
         }
         catch (InvalidOperationException ex) when (ex.Message.StartsWith("No active tenant database registration", StringComparison.Ordinal))
         {

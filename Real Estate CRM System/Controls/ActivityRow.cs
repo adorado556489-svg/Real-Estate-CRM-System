@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Styling;
 
 namespace RealEstate.desktop.Controls;
@@ -130,8 +130,10 @@ public sealed class ActivityRow : Control
         var small = Theme.GetFont(ThemeFont.Small, this);
         var nameFont = Theme.GetFont(ThemeFont.BodySemibold, this);
         var timeSize = TextDraw.Measure(g, _relativeTime, small);
-        _timeBounds = new Rectangle(right - timeSize.Width, topY, timeSize.Width, this.Px(22));
-        TextDraw.Draw(g, _relativeTime, small, _timeBounds, Theme.TextSecondary, TextDraw.LeftMiddle);
+        int maxTimeW = Math.Max(this.Px(32), (right - textLeft) / 2);
+        int timeW = Math.Min(timeSize.Width, maxTimeW);
+        _timeBounds = new Rectangle(Math.Max(textLeft, right - timeW), topY, timeW, this.Px(22));
+        TextDraw.Draw(g, _relativeTime, small, _timeBounds, Theme.TextSecondary, TextDraw.RightMiddle);
 
         int badgeWidth = 0;
         if (_stage.Length > 0)
@@ -140,7 +142,7 @@ public sealed class ActivityRow : Control
             badgeWidth = Badge.Draw(g, this, _stage, right, this.Px(47), alignRight: true, maxWidth: maxBadgeWidth).Width;
         }
 
-        int nameAvail = Math.Max(0, right - timeSize.Width - this.Px(12) - textLeft);
+        int nameAvail = Math.Max(0, _timeBounds.Left - this.Px(10) - textLeft);
         int detailAvail = Math.Max(0, right - badgeWidth - this.Px(12) - textLeft);
         var nameBounds = new Rectangle(textLeft, topY, nameAvail, this.Px(22));
         var detailBounds = new Rectangle(textLeft, bottomY, detailAvail, rowTextH);

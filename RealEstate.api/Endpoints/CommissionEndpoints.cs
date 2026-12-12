@@ -1,13 +1,9 @@
-using System.Data;
-using System.Globalization;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -18,232 +14,9 @@ namespace RealEstate.api.Endpoints;
 
 public static class CommissionEndpoints
 {
-    private const int MaxSerializableRetries = 5;
-    private const int SqlDeadlockErrorNumber = 1205;
-    private const int SqlLockTimeoutErrorNumber = 1222;
+    internal static readonly SerializableTransactionOptions SerializableTransactionConfig =
+        SerializableTransactionOptions.ForHighContention();
     private const int MaxSearchLength = 200;
-
-    private static readonly AsyncLocal<Dictionary<string, string>?> ActiveDeserializationErrors = new();
-
-    public sealed class CreateCommissionRuleRequest
-    {
-        public string? Name { get; set; }
-        public string? Description { get; set; }
-        public decimal? RatePercent { get; set; }
-        public bool? ActivateImmediately { get; set; }
-    }
-
-    public sealed class UpdateCommissionRuleRequest
-    {
-        public string? Name { get; set; }
-        public string? Description { get; set; }
-        public decimal? RatePercent { get; set; }
-    }
-
-    public sealed class SetCommissionRuleStatusRequest
-    {
-        public bool? IsActive { get; set; }
-    }
-
-    public sealed class PreviewCommissionRequest
-    {
-        public int? SalesOpportunityId { get; set; }
-    }
-
-    public sealed class CreateCommissionRequest
-    {
-        public int? SalesOpportunityId { get; set; }
-        public int? ExpectedCommissionRuleId { get; set; }
-        public decimal? ExpectedRatePercent { get; set; }
-        public string? Notes { get; set; }
-        public string? IdempotencyKey { get; set; }
-    }
-
-    public sealed class MarkCommissionPaidRequest : IJsonOnDeserializing, IJsonOnDeserialized
-    {
-        [JsonConverter(typeof(StrictPayoutDateConverter))]
-        public DateOnly? PayoutDate { get; set; }
-
-        public string? PayoutMethod { get; set; }
-
-        public string? PayoutReference { get; set; }
-
-        [JsonIgnore]
-        internal Dictionary<string, string>? DeserializationErrors { get; private set; }
-
-        void IJsonOnDeserializing.OnDeserializing() =>
-            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        void IJsonOnDeserialized.OnDeserialized()
-        {
-            DeserializationErrors = ActiveDeserializationErrors.Value;
-            ActiveDeserializationErrors.Value = null;
-        }
-    }
-
-    public sealed class CancelCommissionRequest
-    {
-        public string? Reason { get; set; }
-    }
-
-    public sealed class CommissionRuleResponse
-    {
-        public required int CommissionRuleId { get; init; }
-        public required string RuleCode { get; init; }
-        public required string Name { get; init; }
-        public string? Description { get; init; }
-        public required string CalculationType { get; init; }
-        public required decimal RatePercent { get; init; }
-        public required bool IsActive { get; init; }
-        public bool? IsReferencedByCommissions { get; init; }
-        public int? ReferencedCommissionCount { get; init; }
-        public string? CreatedByUserId { get; init; }
-        public string? UpdatedByUserId { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? UpdatedAt { get; init; }
-    }
-
-    public sealed class ActiveCommissionRuleResponse
-    {
-        public required bool HasActiveRule { get; init; }
-        public CommissionRuleResponse? ActiveRule { get; init; }
-    }
-
-    public sealed class EligibleCommissionDealResponse
-    {
-        public required int SalesOpportunityId { get; init; }
-        public required string OpportunityCode { get; init; }
-        public required string OpportunityTitle { get; init; }
-        public required int LeadId { get; init; }
-        public required string LeadCode { get; init; }
-        public required string LeadType { get; init; }
-        public required string LeadFullName { get; init; }
-        public int? CustomerId { get; init; }
-        public string? CustomerCode { get; init; }
-        public required int PropertyId { get; init; }
-        public required string PropertyCode { get; init; }
-        public required string PropertyName { get; init; }
-        public required string PropertyType { get; init; }
-        public required int OfferId { get; init; }
-        public required decimal OfferAmount { get; init; }
-        public required decimal ClosedAmount { get; init; }
-        public required DateTime ClosedAt { get; init; }
-        public required DateOnly EarnedDate { get; init; }
-        public required string CreditedAgentUserId { get; init; }
-        public string? CreditedAgentFullName { get; init; }
-        public required bool IsCreditedAgentEligible { get; init; }
-        public string? CreditedAgentIneligibilityReason { get; init; }
-        public required string DealPaymentProgressStatus { get; init; }
-        public required string DealPaymentProgressDisplay { get; init; }
-        public required decimal DealTotalCompletedAmount { get; init; }
-        public decimal? DealRemainingBalance { get; init; }
-        public required bool HasActiveCommissionRule { get; init; }
-        public int? ActiveRuleId { get; init; }
-        public string? ActiveRuleCode { get; init; }
-        public string? ActiveRuleName { get; init; }
-        public decimal? ActiveRatePercent { get; init; }
-        public decimal? EstimatedCommissionAmount { get; init; }
-    }
-
-    public sealed class CommissionPreviewResponse
-    {
-        public required int SalesOpportunityId { get; init; }
-        public required string OpportunityCode { get; init; }
-        public required string OpportunityTitle { get; init; }
-        public required int LeadId { get; init; }
-        public required string LeadCode { get; init; }
-        public required string LeadType { get; init; }
-        public required string LeadFullName { get; init; }
-        public int? CustomerId { get; init; }
-        public string? CustomerCode { get; init; }
-        public required int PropertyId { get; init; }
-        public required string PropertyCode { get; init; }
-        public required string PropertyName { get; init; }
-        public required int OfferId { get; init; }
-        public required string CreditedAgentUserId { get; init; }
-        public required string CreditedAgentFullName { get; init; }
-        public string? CreditedAgentEmail { get; init; }
-        public required int CommissionRuleId { get; init; }
-        public required string AppliedRuleCode { get; init; }
-        public required string AppliedRuleName { get; init; }
-        public required string AppliedCalculationType { get; init; }
-        public required decimal AppliedRatePercent { get; init; }
-        public required decimal BasisAmount { get; init; }
-        public required decimal CommissionAmount { get; init; }
-        public required DateOnly EarnedDate { get; init; }
-        public required string DealPaymentProgressStatus { get; init; }
-        public required string DealPaymentProgressDisplay { get; init; }
-        public required decimal DealTotalCompletedAmount { get; init; }
-        public decimal? DealRemainingBalance { get; init; }
-    }
-
-    public sealed class AgentCommissionResponse
-    {
-        public required int AgentCommissionId { get; init; }
-        public required string CommissionCode { get; init; }
-        public required int SalesOpportunityId { get; init; }
-        public required string OpportunityCode { get; init; }
-        public required string OpportunityTitle { get; init; }
-        public required int LeadId { get; init; }
-        public required string LeadCode { get; init; }
-        public required string LeadType { get; init; }
-        public required string LeadFullName { get; init; }
-        public int? CustomerId { get; init; }
-        public string? CustomerCode { get; init; }
-        public required int PropertyId { get; init; }
-        public required string PropertyCode { get; init; }
-        public required string PropertyName { get; init; }
-        public required int OfferId { get; init; }
-        public required int CommissionRuleId { get; init; }
-        public required string AppliedRuleCode { get; init; }
-        public required string AppliedRuleName { get; init; }
-        public required string AppliedCalculationType { get; init; }
-        public required decimal AppliedRatePercent { get; init; }
-        public required decimal BasisAmount { get; init; }
-        public required decimal CommissionAmount { get; init; }
-        public required string Status { get; init; }
-        public required DateOnly EarnedDate { get; init; }
-        public required string CreditedAgentUserId { get; init; }
-        public string? CreditedAgentFullName { get; init; }
-        public string? CreditedAgentEmail { get; init; }
-        public string? IdempotencyKey { get; init; }
-        public string? Notes { get; init; }
-        public required string CreatedByUserId { get; init; }
-        public string? CreatedByFullName { get; init; }
-        public string? ApprovedByUserId { get; init; }
-        public string? ApprovedByFullName { get; init; }
-        public DateTime? ApprovedAt { get; init; }
-        public string? PaidByUserId { get; init; }
-        public string? PaidByFullName { get; init; }
-        public DateTime? PaidAt { get; init; }
-        public DateOnly? PayoutDate { get; init; }
-        public string? PayoutMethod { get; init; }
-        public string? PayoutReference { get; init; }
-        public string? CancelledByUserId { get; init; }
-        public string? CancelledByFullName { get; init; }
-        public DateTime? CancelledAt { get; init; }
-        public string? CancellationReason { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? UpdatedAt { get; init; }
-        public required string DealPaymentProgressStatus { get; init; }
-        public required string DealPaymentProgressDisplay { get; init; }
-        public required decimal DealTotalCompletedAmount { get; init; }
-        public decimal? DealRemainingBalance { get; init; }
-    }
-
-    public sealed class PaginatedAgentCommissionsResponse
-    {
-        public required IReadOnlyList<AgentCommissionResponse> Items { get; init; }
-        public required int Page { get; init; }
-        public required int PageSize { get; init; }
-        public required int TotalCount { get; init; }
-        public required int ActiveCount { get; init; }
-        public required int TotalPages { get; init; }
-        public required decimal TotalPendingAmount { get; init; }
-        public required decimal TotalApprovedAmount { get; init; }
-        public required decimal TotalPaidAmount { get; init; }
-        public required decimal TotalActiveAmount { get; init; }
-    }
 
     private sealed record ResolvedActorInfo(string FullName, string? Email, string? Role);
 
@@ -255,70 +28,6 @@ public static class CommissionEndpoints
         public Customer? Customer { get; init; }
         public required Property Property { get; init; }
         public required Offer Offer { get; init; }
-    }
-
-    private sealed class StrictPayoutDateConverter : JsonConverter<DateOnly?>
-    {
-        public override DateOnly? Read(
-            ref Utf8JsonReader reader,
-            Type typeToConvert,
-            JsonSerializerOptions options)
-        {
-            if (reader.TokenType == JsonTokenType.Null)
-            {
-                return null;
-            }
-
-            if (reader.TokenType != JsonTokenType.String)
-            {
-                RecordError("PayoutDate must be an ISO 8601 calendar date string in 'yyyy-MM-dd' format.");
-                reader.Skip();
-                return null;
-            }
-
-            var raw = reader.GetString()?.Trim();
-            if (string.IsNullOrEmpty(raw))
-            {
-                return null;
-            }
-
-            if (!DateOnly.TryParseExact(
-                    raw,
-                    "yyyy-MM-dd",
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var parsed))
-            {
-                RecordError("PayoutDate must be a valid calendar date in 'yyyy-MM-dd' format.");
-                return null;
-            }
-
-            return parsed;
-        }
-
-        public override void Write(
-            Utf8JsonWriter writer,
-            DateOnly? value,
-            JsonSerializerOptions options)
-        {
-            if (value.HasValue)
-            {
-                writer.WriteStringValue(value.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            }
-            else
-            {
-                writer.WriteNullValue();
-            }
-        }
-
-        private static void RecordError(string message)
-        {
-            var errors = ActiveDeserializationErrors.Value;
-            if (errors is not null)
-            {
-                errors[nameof(MarkCommissionPaidRequest.PayoutDate)] = message;
-            }
-        }
     }
 
     public static IEndpointRouteBuilder MapCommissionEndpoints(this IEndpointRouteBuilder app)
@@ -550,7 +259,7 @@ public static class CommissionEndpoints
             }
 
             await using var tenantDb = db!;
-            return await ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
             {
                 var now = DateTime.UtcNow;
                 var ruleCode = await recordCodeGenerator.GenerateNextCodeAsync(
@@ -620,14 +329,14 @@ public static class CommissionEndpoints
                 }
                 catch (DbUpdateException ex) when (IsDuplicateKeyError(ex))
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return MapUniqueConflictResult(ex);
                 }
 
                 return Results.Created(
                     $"/companies/{companyId}/databases/{companyDatabaseId}/commission-rules/{rule.CommissionRuleId}",
                     ToAdminRuleResponse(rule, 0));
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         });
 
         // 5. Update commission rule (Admin only; RatePercent immutable once referenced by any AgentCommission)
@@ -681,7 +390,7 @@ public static class CommissionEndpoints
             }
 
             await using var tenantDb = db!;
-            return await ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
             {
                 var rule = await tenantDb.CommissionRules
                     .FirstOrDefaultAsync(r => r.CommissionRuleId == ruleId, ct);
@@ -699,7 +408,7 @@ public static class CommissionEndpoints
 
                 if (!updateDecision.IsAllowed)
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return CommissionWorkflowRules.ToHttpResult(updateDecision);
                 }
 
@@ -742,7 +451,7 @@ public static class CommissionEndpoints
                 await transaction.CommitAsync(ct);
 
                 return Results.Ok(ToAdminRuleResponse(rule, refCount));
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         });
 
         // 6. Activate / deactivate a commission rule atomically (Admin only; Serializable)
@@ -788,14 +497,14 @@ public static class CommissionEndpoints
             }
 
             await using var tenantDb = db!;
-            return await ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
             {
                 var rule = await tenantDb.CommissionRules
                     .FirstOrDefaultAsync(r => r.CommissionRuleId == ruleId, ct);
 
                 if (rule is null)
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return Results.NotFound(new { message = "Commission rule does not exist." });
                 }
 
@@ -847,7 +556,7 @@ public static class CommissionEndpoints
                     }
                     catch (DbUpdateException ex) when (IsDuplicateKeyError(ex))
                     {
-                        await SafeRollbackAsync(transaction);
+                        await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                         return MapUniqueConflictResult(ex);
                     }
                 }
@@ -858,7 +567,7 @@ public static class CommissionEndpoints
 
                 await transaction.CommitAsync(ct);
                 return Results.Ok(ToAdminRuleResponse(rule, refCount));
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
         });
 
         // 7. List eligible Won opportunities (Buyer & Seller) without an active commission (Admin only)
@@ -1173,7 +882,7 @@ public static class CommissionEndpoints
             }
 
             await using var tenantDb = db!;
-            var (createdId, txError) = await ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
+            var (createdId, txError) = await SerializableTransactionExecutor.ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
             {
                 // Acquire the Commission sequence application lock before taking Serializable key-range locks
                 // on AgentCommissions so concurrent creates maintain a strict global lock order and cannot
@@ -1191,7 +900,7 @@ public static class CommissionEndpoints
                         .FirstOrDefaultAsync(c => c.IdempotencyKey == trimmedIdempotencyKey, ct);
                     if (existingByKey is not null)
                     {
-                        await SafeRollbackAsync(transaction);
+                        await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                         return (0, Results.Conflict(new
                         {
                             message = $"A commission record with IdempotencyKey '{trimmedIdempotencyKey}' has already been created ({existingByKey.CommissionCode})."
@@ -1203,7 +912,7 @@ public static class CommissionEndpoints
                     tenantDb, masterDb, companyId, request.SalesOpportunityId.Value, ct);
                 if (prep.Error is not null)
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return (0, prep.Error);
                 }
 
@@ -1211,7 +920,7 @@ public static class CommissionEndpoints
                     prep.ActiveRule!, request.ExpectedCommissionRuleId, request.ExpectedRatePercent);
                 if (!concurrencyDecision.IsAllowed)
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return (0, CommissionWorkflowRules.ToHttpResult(concurrencyDecision));
                 }
 
@@ -1255,7 +964,7 @@ public static class CommissionEndpoints
                 }
                 catch (DbUpdateException ex) when (IsDuplicateKeyError(ex))
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return (0, MapUniqueConflictResult(ex));
                 }
 
@@ -1285,7 +994,7 @@ public static class CommissionEndpoints
                 await transaction.CommitAsync(ct);
 
                 return (entity.AgentCommissionId, (IResult?)null);
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
 
             if (txError is not null)
             {
@@ -1577,7 +1286,7 @@ public static class CommissionEndpoints
             }
 
             await using var tenantDb = db!;
-            var (_, txError) = await ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
+            var (_, txError) = await SerializableTransactionExecutor.ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
             {
                 var commission = await tenantDb.AgentCommissions
                     .FirstOrDefaultAsync(c => c.AgentCommissionId == commissionId, ct);
@@ -1585,7 +1294,7 @@ public static class CommissionEndpoints
                 var decision = CommissionWorkflowRules.EvaluateApprove(commission);
                 if (!decision.IsAllowed)
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return (0, CommissionWorkflowRules.ToHttpResult(decision));
                 }
 
@@ -1612,7 +1321,7 @@ public static class CommissionEndpoints
                 await tenantDb.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
                 return (commissionId, (IResult?)null);
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
 
             if (txError is not null)
             {
@@ -1667,7 +1376,7 @@ public static class CommissionEndpoints
             }
 
             await using var tenantDb = db!;
-            var (_, txError) = await ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
+            var (_, txError) = await SerializableTransactionExecutor.ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
             {
                 var commission = await tenantDb.AgentCommissions
                     .FirstOrDefaultAsync(c => c.AgentCommissionId == commissionId, ct);
@@ -1681,13 +1390,13 @@ public static class CommissionEndpoints
 
                 if (statusConflict is not null)
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return (0, CommissionWorkflowRules.ToHttpResult(statusConflict));
                 }
 
                 if (errors.Count > 0 || payoutInput is null)
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return (0, Results.BadRequest(new { message = "Validation failed.", errors }));
                 }
 
@@ -1723,7 +1432,7 @@ public static class CommissionEndpoints
                 await tenantDb.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
                 return (commissionId, (IResult?)null);
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
 
             if (txError is not null)
             {
@@ -1773,7 +1482,7 @@ public static class CommissionEndpoints
             }
 
             await using var tenantDb = db!;
-            var (_, txError) = await ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
+            var (_, txError) = await SerializableTransactionExecutor.ExecuteSerializableAsync(tenantDb, async (transaction, ct) =>
             {
                 var commission = await tenantDb.AgentCommissions
                     .FirstOrDefaultAsync(c => c.AgentCommissionId == commissionId, ct);
@@ -1781,7 +1490,7 @@ public static class CommissionEndpoints
                 var (reason, error) = CommissionWorkflowRules.EvaluateCancel(commission, request?.Reason);
                 if (error is not null)
                 {
-                    await SafeRollbackAsync(transaction);
+                    await SerializableTransactionExecutor.SafeRollbackAsync(transaction);
                     return (0, CommissionWorkflowRules.ToHttpResult(error));
                 }
 
@@ -1813,7 +1522,7 @@ public static class CommissionEndpoints
                 await tenantDb.SaveChangesAsync(ct);
                 await transaction.CommitAsync(ct);
                 return (commissionId, (IResult?)null);
-            }, cancellationToken);
+            }, SerializableTransactionConfig, cancellationToken);
 
             if (txError is not null)
             {
@@ -2237,146 +1946,6 @@ public static class CommissionEndpoints
             })
         };
     }
-
-    private static async Task<IResult> ExecuteSerializableAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        var (_, result) = await ExecuteSerializableAsync<object?>(
-            db,
-            async (tx, ct) => (null, await operation(tx, ct)),
-            cancellationToken);
-
-        return result!;
-    }
-
-    private static async Task<(T? Value, IResult? Result)> ExecuteSerializableAsync<T>(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<(T? Value, IResult? Error)>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            IDbContextTransaction? transaction = null;
-            try
-            {
-                transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                await SafeRollbackAsync(transaction);
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationConflict(ex))
-            {
-                await SafeRollbackAsync(transaction);
-                await SafeDisposeTransactionAsync(transaction);
-                transaction = null;
-                await SafeCloseConnectionAsync(db);
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    break;
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            finally
-            {
-                if (transaction is not null)
-                {
-                    await SafeDisposeTransactionAsync(transaction);
-                }
-            }
-        }
-
-        return (
-            default,
-            Results.Conflict(new
-            {
-                message = "The operation conflicted with a concurrent update. Please retry."
-            }));
-    }
-
-    private static async Task SafeRollbackAsync(IDbContextTransaction? transaction)
-    {
-        if (transaction is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await transaction.RollbackAsync(CancellationToken.None);
-        }
-        catch
-        {
-            // Ignore rollback errors when the transaction was already rolled back or aborted by SQL Server.
-        }
-    }
-
-    private static async Task SafeDisposeTransactionAsync(IDbContextTransaction? transaction)
-    {
-        if (transaction is null)
-        {
-            return;
-        }
-
-        try
-        {
-            await transaction.DisposeAsync();
-        }
-        catch
-        {
-            // Ignore dispose errors when a zombied transaction is torn down after SQL deadlock/abort.
-        }
-    }
-
-    private static async Task SafeCloseConnectionAsync(TenantCRMdbContext db)
-    {
-        try
-        {
-            await db.Database.CloseConnectionAsync();
-        }
-        catch
-        {
-            // Best-effort reset of pooled connection state between retry attempts.
-        }
-    }
-
-    private static bool ContainsSqlError(Exception? exception, params int[] errorNumbers)
-    {
-        for (var current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is SqlException sqlEx)
-            {
-                if (Array.IndexOf(errorNumbers, sqlEx.Number) >= 0)
-                {
-                    return true;
-                }
-
-                foreach (SqlError error in sqlEx.Errors)
-                {
-                    if (Array.IndexOf(errorNumbers, error.Number) >= 0)
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsTransientSerializationConflict(Exception ex) =>
-        ContainsSqlError(ex, SqlDeadlockErrorNumber, SqlLockTimeoutErrorNumber) ||
-        RecordCodeLockConcurrencyException.IsTransientException(ex);
 
     private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(
         ITenantDbContextFactory tenantDbContextFactory,

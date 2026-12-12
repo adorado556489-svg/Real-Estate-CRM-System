@@ -13,8 +13,16 @@ public sealed record SeededTestUser(
     string Role,
     string SecurityStamp);
 
+public sealed record SeededPlatformSuperAdmin(
+    string UserId,
+    string Email,
+    string Role,
+    string SecurityStamp);
+
 public sealed class SeededTestData
 {
+    public required SeededPlatformSuperAdmin SuperAdmin { get; init; }
+
     public required int CompanyAId { get; init; }
     public required int CompanyADatabaseId { get; init; }
     public required string CompanyACode { get; init; }
@@ -119,9 +127,12 @@ public static class TestDataSeeder
             userManager, companyB.CompanyId, $"admin.b.{suffix}@test.invalid", "Bella", "AdminB", AppRoles.Admin);
         var companyBAgent = await CreateSyntheticUserAsync(
             userManager, companyB.CompanyId, $"agent.b.{suffix}@test.invalid", "Blake", "AgentB", AppRoles.Agent);
+        var superAdmin = await CreateSyntheticSuperAdminAsync(
+            userManager, $"superadmin.{suffix}@test.invalid", "Platform", "SuperAdmin");
 
         return new SeededTestData
         {
+            SuperAdmin = superAdmin,
             CompanyAId = companyA.CompanyId,
             CompanyADatabaseId = tenantDbA.Id,
             CompanyACode = companyA.CompanyCode,
@@ -179,5 +190,48 @@ public static class TestDataSeeder
         }
 
         return new SeededTestUser(user.Id, email, companyId, role, stamp);
+    }
+
+    private static async Task<SeededPlatformSuperAdmin> CreateSyntheticSuperAdminAsync(
+        UserManager<ApplicationUser> userManager,
+        string email,
+        string firstName,
+        string lastName)
+    {
+        var user = new ApplicationUser
+        {
+            UserName = email,
+            Email = email,
+            FirstName = firstName,
+            LastName = lastName,
+            CompanyId = null,
+            IsActive = true,
+            EmailConfirmed = true,
+            LockoutEnabled = true,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        var syntheticPassword = $"SynTest!9aB_{Guid.NewGuid():N}";
+        var createResult = await userManager.CreateAsync(user, syntheticPassword);
+        if (!createResult.Succeeded)
+        {
+            var errors = string.Join("; ", createResult.Errors.Select(e => e.Description));
+            throw new InvalidOperationException($"Failed to create synthetic test SuperAdmin '{email}': {errors}");
+        }
+
+        var roleResult = await userManager.AddToRoleAsync(user, AppRoles.SuperAdmin);
+        if (!roleResult.Succeeded)
+        {
+            var errors = string.Join("; ", roleResult.Errors.Select(e => e.Description));
+            throw new InvalidOperationException($"Failed to assign role '{AppRoles.SuperAdmin}' to test user '{email}': {errors}");
+        }
+
+        var stamp = await userManager.GetSecurityStampAsync(user);
+        if (string.IsNullOrWhiteSpace(stamp))
+        {
+            throw new InvalidOperationException($"Synthetic test SuperAdmin '{email}' was created without a SecurityStamp.");
+        }
+
+        return new SeededPlatformSuperAdmin(user.Id, email, AppRoles.SuperAdmin, stamp);
     }
 }

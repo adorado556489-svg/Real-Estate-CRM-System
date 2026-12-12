@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Models;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
@@ -16,9 +16,9 @@ public sealed class AuditLogDetailsDialog : Form
 {
     private static readonly GridColumnSpec[] ChangeColumnSpecs =
     [
-        new("Field", 150, 26f),
-        new("Before", 200, 37f),
-        new("After", 200, 37f),
+        new("Field", 175, 28f),
+        new("Before", 220, 36f),
+        new("After", 220, 36f),
     ];
 
     private readonly AuditLogsController _controller;
@@ -257,35 +257,26 @@ public sealed class AuditLogDetailsDialog : Form
 
         try
         {
-            var fresh = await _controller.LoadDetailAsync(_auditLogId, _dialogCts.Token);
-            if (IsDisposed)
+            AuditLogDetailLoadResult result = await _controller.LoadAuditLogDetailAsync(_auditLogId, _dialogCts.Token);
+            if (IsDisposed || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
-            _detail = fresh;
+            if (!result.Succeeded || result.Detail is null)
+            {
+                ShowStatusBanner(
+                    result.ErrorMessage ?? "Unable to load audit log details.",
+                    isError: true,
+                    showRetry: result.CanRetry);
+                return;
+            }
+
+            _detail = result.Detail;
             HideStatusBanner();
             ApplyDetailData();
             LayoutDialog();
             _headerCard.Invalidate();
-        }
-        catch (OperationCanceledException) when (_dialogCts.IsCancellationRequested)
-        {
-            // Closed.
-        }
-        catch (ApiClientException ex)
-        {
-            if (!IsDisposed)
-            {
-                ShowStatusBanner(ex.Message, isError: true, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed)
-            {
-                ShowStatusBanner($"Unexpected error while loading audit details: {ex.Message}", isError: true, showRetry: true);
-            }
         }
         finally
         {

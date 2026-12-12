@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -185,6 +185,7 @@ public sealed class BuyerInquiryEditorDialog : Form
         }
 
         _cmbProperty.SelectedIndex = selectedPropIndex;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbProperty, this);
 
         _cmbPreferredType = new ComboBox
         {
@@ -194,6 +195,7 @@ public sealed class BuyerInquiryEditorDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbPreferredType, this);
         _cmbPreferredType.Items.AddRange(PropertyTypes);
         _cmbPreferredType.Text = existing?.PreferredPropertyType ?? string.Empty;
 
@@ -344,20 +346,20 @@ public sealed class BuyerInquiryEditorDialog : Form
             new Rectangle(pad, this.Px(14), width, this.Px(26)),
             Theme.TextPrimary);
 
-        TextDraw.Draw(g, "Inquiry Code", lblFont, new Rectangle(_txtCode.Left, _txtCode.Top - this.Px(19), this.Px(200), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Linked Property (Approved/Published)", lblFont, new Rectangle(_cmbProperty.Left, _cmbProperty.Top - this.Px(19), this.Px(260), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Inquiry Date (not future) *", lblFont, new Rectangle(_dtpInquiryDate.Left, _dtpInquiryDate.Top - this.Px(19), this.Px(220), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Preferred Property Type", lblFont, new Rectangle(_cmbPreferredType.Left, _cmbPreferredType.Top - this.Px(19), this.Px(220), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Preferred Location", lblFont, new Rectangle(_txtPreferredLocation.Left, _txtPreferredLocation.Top - this.Px(19), this.Px(220), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Inquiry Message / Requirements", lblFont, new Rectangle(_txtMessage.Left, _txtMessage.Top - this.Px(19), this.Px(280), this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Inquiry Code", lblFont, new Rectangle(_txtCode.Left, _txtCode.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Linked Property (Approved/Published)", lblFont, new Rectangle(_cmbProperty.Left, _cmbProperty.Top - this.Px(19), _cmbProperty.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Inquiry Date (not future) *", lblFont, new Rectangle(_dtpInquiryDate.Left, _dtpInquiryDate.Top - this.Px(19), _dtpInquiryDate.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Preferred Property Type", lblFont, new Rectangle(_cmbPreferredType.Left, _cmbPreferredType.Top - this.Px(19), _cmbPreferredType.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Preferred Location", lblFont, new Rectangle(_txtPreferredLocation.Left, _txtPreferredLocation.Top - this.Px(19), _txtPreferredLocation.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Inquiry Message / Requirements", lblFont, new Rectangle(_txtMessage.Left, _txtMessage.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
     }
 
     private void LayoutControls()
     {
         int pad = this.Px(22);
         int btnH = this.Px(38);
-        int saveW = this.Px(146);
-        int cancelW = this.Px(102);
+        int saveW = GridStyler.MeasureButtonWidth(this, _btnSave, 146);
+        int cancelW = GridStyler.MeasureButtonWidth(this, _btnCancel, 102);
         int footerPadY = this.Px(14);
         int footerHeight = btnH + footerPadY * 2;
 
@@ -743,6 +745,7 @@ public sealed class PropertySubmissionEditorDialog : Form
         };
         _cmbType.Items.AddRange(PropertyTypes);
         _cmbType.Text = existing?.PropertyType ?? "House & Lot";
+        GridStyler.ConfigureAutoDropDownWidth(_cmbType, this);
 
         _numAskingPrice = new NumericUpDown
         {
@@ -855,28 +858,31 @@ public sealed class PropertySubmissionEditorDialog : Form
             ? "Status: Pending (new submissions always start Pending; finalize via Accept / Reject on the Leads screen)."
             : $"Status: {_existing.Status} (editable only while Pending; finalize via Accept / Reject on the Leads screen).";
 
+        var smallFont = Theme.GetFont(ThemeFont.Small, this);
+        int statusNoteH = Math.Max(this.Px(18), TextDraw.MeasureWrapped(statusNote, smallFont, width).Height + this.Px(4));
         TextDraw.Draw(
             g,
             statusNote,
-            Theme.GetFont(ThemeFont.Small, this),
-            new Rectangle(pad, this.Px(44), width, this.Px(18)),
-            Theme.TextSecondary);
+            smallFont,
+            new Rectangle(pad, this.Px(44), width, statusNoteH),
+            Theme.TextSecondary,
+            TextDraw.WordWrapLeft);
 
-        TextDraw.Draw(g, "Submission Code", lblFont, new Rectangle(_txtCode.Left, _txtCode.Top - this.Px(19), this.Px(200), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Property Name *", lblFont, new Rectangle(_txtName.Left, _txtName.Top - this.Px(19), this.Px(240), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Property Type *", lblFont, new Rectangle(_cmbType.Left, _cmbType.Top - this.Px(19), this.Px(180), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Submitted At (not future) *", lblFont, new Rectangle(_dtpSubmittedAt.Left, _dtpSubmittedAt.Top - this.Px(19), this.Px(220), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Asking Price (₱ PHP) *", lblFont, new Rectangle(_numAskingPrice.Left, _numAskingPrice.Top - this.Px(19), this.Px(200), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Address *", lblFont, new Rectangle(_txtAddress.Left, _txtAddress.Top - this.Px(19), this.Px(200), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Description (Optional)", lblFont, new Rectangle(_txtDescription.Left, _txtDescription.Top - this.Px(19), this.Px(200), this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Submission Code", lblFont, new Rectangle(_txtCode.Left, _txtCode.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Property Name *", lblFont, new Rectangle(_txtName.Left, _txtName.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Property Type *", lblFont, new Rectangle(_cmbType.Left, _cmbType.Top - this.Px(19), _cmbType.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Submitted At (not future) *", lblFont, new Rectangle(_dtpSubmittedAt.Left, _dtpSubmittedAt.Top - this.Px(19), _dtpSubmittedAt.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Asking Price (₱ PHP) *", lblFont, new Rectangle(_numAskingPrice.Left, _numAskingPrice.Top - this.Px(19), _numAskingPrice.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Address *", lblFont, new Rectangle(_txtAddress.Left, _txtAddress.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Description (Optional)", lblFont, new Rectangle(_txtDescription.Left, _txtDescription.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
     }
 
     private void LayoutControls()
     {
         int pad = this.Px(22);
         int btnH = this.Px(38);
-        int saveW = this.Px(154);
-        int cancelW = this.Px(102);
+        int saveW = GridStyler.MeasureButtonWidth(this, _btnSave, 154);
+        int cancelW = GridStyler.MeasureButtonWidth(this, _btnCancel, 102);
         int footerPadY = this.Px(14);
         int footerHeight = btnH + footerPadY * 2;
 
@@ -887,8 +893,12 @@ public sealed class PropertySubmissionEditorDialog : Form
                 int gap = this.Px(12);
                 int halfW = (width - gap) / 2;
                 int halfLastW = width - halfW - gap;
+                string statusNote = _existing is null
+                    ? "Status: Pending (new submissions always start Pending; finalize via Accept / Reject on the Leads screen)."
+                    : $"Status: {_existing.Status} (editable only while Pending; finalize via Accept / Reject on the Leads screen).";
+                int statusNoteH = Math.Max(this.Px(18), TextDraw.MeasureWrapped(statusNote, Theme.GetFont(ThemeFont.Small, this), width).Height + this.Px(4));
 
-                int y = this.Px(88);
+                int y = this.Px(44) + statusNoteH + this.Px(26);
                 _txtCode.Bounds = new Rectangle(pad, y, width, this.Px(30));
 
                 y += this.Px(56);
@@ -1200,6 +1210,7 @@ public sealed class CustomerInteractionEditorDialog : Form
             BackColor = Theme.White,
             ForeColor = Theme.TextPrimary,
         };
+        GridStyler.ConfigureAutoDropDownWidth(_cmbType, this);
         foreach (string t in InteractionTypes.All)
         {
             _cmbType.Items.Add(new InteractionTypeChoice(InteractionTypes.ToDisplayLabel(t), t));
@@ -1314,19 +1325,19 @@ public sealed class CustomerInteractionEditorDialog : Form
             new Rectangle(pad, this.Px(44), width, this.Px(18)),
             Theme.TextSecondary);
 
-        TextDraw.Draw(g, "Interaction Type *", lblFont, new Rectangle(_cmbType.Left, _cmbType.Top - this.Px(19), this.Px(200), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Interaction Date (not future) *", lblFont, new Rectangle(_dtpDate.Left, _dtpDate.Top - this.Px(19), this.Px(240), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Subject (Optional)", lblFont, new Rectangle(_txtSubject.Left, _txtSubject.Top - this.Px(19), this.Px(220), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Outcome (Optional)", lblFont, new Rectangle(_txtOutcome.Left, _txtOutcome.Top - this.Px(19), this.Px(200), this.Px(18)), Theme.TextSecondary);
-        TextDraw.Draw(g, "Interaction Notes *", lblFont, new Rectangle(_txtNotes.Left, _txtNotes.Top - this.Px(19), this.Px(240), this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Interaction Type *", lblFont, new Rectangle(_cmbType.Left, _cmbType.Top - this.Px(19), _cmbType.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Interaction Date (not future) *", lblFont, new Rectangle(_dtpDate.Left, _dtpDate.Top - this.Px(19), _dtpDate.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Subject (Optional)", lblFont, new Rectangle(_txtSubject.Left, _txtSubject.Top - this.Px(19), _txtSubject.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Outcome (Optional)", lblFont, new Rectangle(_txtOutcome.Left, _txtOutcome.Top - this.Px(19), _txtOutcome.Width, this.Px(18)), Theme.TextSecondary);
+        TextDraw.Draw(g, "Interaction Notes *", lblFont, new Rectangle(_txtNotes.Left, _txtNotes.Top - this.Px(19), width, this.Px(18)), Theme.TextSecondary);
     }
 
     private void LayoutControls()
     {
         int pad = this.Px(22);
         int btnH = this.Px(38);
-        int saveW = this.Px(158);
-        int cancelW = this.Px(102);
+        int saveW = GridStyler.MeasureButtonWidth(this, _btnSave, 158);
+        int cancelW = GridStyler.MeasureButtonWidth(this, _btnCancel, 102);
         int footerPadY = this.Px(14);
         int footerHeight = btnH + footerPadY * 2;
 

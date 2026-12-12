@@ -1,7 +1,8 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -461,28 +462,23 @@ public sealed class PaymentDetailsDialog : Form
             nextY = _statusBanner.Bottom + this.Px(10);
         }
 
-        int footerH = this.Px(38);
-        int footerY = ClientSize.Height - pad - footerH;
-        int closeW = GridStyler.MeasureButtonWidth(this, _btnClose, 108);
-        int refreshW = GridStyler.MeasureButtonWidth(this, _btnRefresh, 104);
-        _btnClose.Bounds = new Rectangle(pad + width - closeW, footerY, closeW, footerH);
-        _btnRefresh.Bounds = new Rectangle(_btnClose.Left - this.Px(10) - refreshW, footerY, refreshW, footerH);
+        var leftButtons = new List<Control>(2);
+        if (_btnVoid is not null) leftButtons.Add(_btnVoid);
+        if (_btnRefund is not null) leftButtons.Add(_btnRefund);
 
-        int leftX = pad;
-        if (_btnVoid is not null)
-        {
-            int voidW = GridStyler.MeasureButtonWidth(this, _btnVoid, 128);
-            _btnVoid.Bounds = new Rectangle(leftX, footerY, voidW, footerH);
-            leftX = _btnVoid.Right + this.Px(8);
-        }
+        int footerH = GridStyler.LayoutDialogFooter(
+            this,
+            leftButtons,
+            [_btnRefresh, _btnClose],
+            pad,
+            ClientSize.Height - pad,
+            width,
+            buttonLogicalHeight: 38,
+            buttonGapLogical: 8,
+            minLogicalWidth: 96);
+        int footerTop = ClientSize.Height - pad - footerH;
 
-        if (_btnRefund is not null)
-        {
-            int refundW = GridStyler.MeasureButtonWidth(this, _btnRefund, 142);
-            _btnRefund.Bounds = new Rectangle(leftX, footerY, refundW, footerH);
-        }
-
-        int scrollH = Math.Max(this.Px(180), footerY - this.Px(14) - nextY);
+        int scrollH = Math.Max(this.Px(180), footerTop - this.Px(14) - nextY);
         _scrollHost.Bounds = new Rectangle(pad, nextY, width, scrollH);
 
         LayoutScrollCards();
@@ -522,34 +518,8 @@ public sealed class PaymentDetailsDialog : Form
         _scrollHost.AutoScrollMinSize = new Size(0, totalH + this.Px(6));
     }
 
-    private int LayoutCardRows(List<(Label KeyLabel, Label ValueLabel)> rows, int cardWidth)
-    {
-        int inset = this.Px(Theme.Metrics.CardInset);
-        int y = this.Px(Theme.Metrics.CardHeader);
-        int bottomPad = this.Px(Theme.Metrics.CardBottomInset);
-        int innerWidth = Math.Max(this.Px(200), cardWidth - inset * 2);
-
-        int keyColW = this.Px(156);
-        int colGap = this.Px(14);
-        int valueColW = Math.Max(this.Px(120), innerWidth - keyColW - colGap);
-
-        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-        var valFont = Theme.GetFont(ThemeFont.Body, this);
-        int rowGap = this.Px(10);
-
-        foreach (var (keyLabel, valueLabel) in rows)
-        {
-            keyLabel.Font = keyFont;
-            valueLabel.Font = valFont;
-
-            int rowH = LeadDialogHelper.MeasureHeight(this, valueLabel.Text, valFont, valueColW, this.Px(22), verticalPadding: 4);
-            keyLabel.Bounds = new Rectangle(inset, y + this.Px(2), keyColW, this.Px(20));
-            valueLabel.Bounds = new Rectangle(inset + keyColW + colGap, y, valueColW, rowH);
-            y += rowH + rowGap;
-        }
-
-        return y - rowGap + bottomPad;
-    }
+    private int LayoutCardRows(List<(Label KeyLabel, Label ValueLabel)> rows, int cardWidth) =>
+        GridStyler.LayoutKeyValueRows(this, rows, cardWidth, keyColLogicalWidth: 156, rowGapLogical: 10);
 
     private void ShowStatusBanner(string message, bool isError, bool showRetry)
     {

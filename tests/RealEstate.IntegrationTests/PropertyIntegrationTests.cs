@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.domain.entities;
 using RealEstate.IntegrationTests.Infrastructure;
@@ -54,21 +55,21 @@ public sealed class PropertyIntegrationTests
             assignedAgentUserId = agentA.UserId
         });
         Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
-        var created = await createResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var created = await createResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(created);
         Assert.Equal(PropertyListingStatuses.Draft, created!.ListingStatus);
         Assert.True(created.IsActive);
         Assert.StartsWith("PROP-", created.PropertyCode, StringComparison.OrdinalIgnoreCase);
 
         // 2. Retrieve list & details
-        var listAfterCreate = await adminClient.GetFromJsonAsync<List<PropertyEndpoints.PropertyResponse>>(
+        var listAfterCreate = await adminClient.GetFromJsonAsync<List<PropertyResponse>>(
             CompanyAPropertiesPath, JsonOptions);
         Assert.NotNull(listAfterCreate);
         Assert.Contains(listAfterCreate!, p => p.PropertyId == created.PropertyId);
 
         var detailResp = await adminClient.GetAsync($"{CompanyAPropertiesPath}/{created.PropertyId}");
         Assert.Equal(HttpStatusCode.OK, detailResp.StatusCode);
-        var details = await detailResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var details = await detailResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(details);
         Assert.Equal(created.PropertyCode, details!.PropertyCode);
 
@@ -83,7 +84,7 @@ public sealed class PropertyIntegrationTests
             assignedAgentUserId = agentA.UserId
         });
         Assert.Equal(HttpStatusCode.OK, updateDraftResp.StatusCode);
-        var updatedDraft = await updateDraftResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var updatedDraft = await updateDraftResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(updatedDraft);
         Assert.Equal(PropertyListingStatuses.Draft, updatedDraft!.ListingStatus);
         Assert.Equal(8_250_000m, updatedDraft.Price);
@@ -91,7 +92,7 @@ public sealed class PropertyIntegrationTests
         // 4. Submit for review -> PendingReview; editing is blocked (409 Conflict)
         var submitResp = await adminClient.PatchAsync($"{CompanyAPropertiesPath}/{created.PropertyId}/submit-for-review", null);
         Assert.Equal(HttpStatusCode.OK, submitResp.StatusCode);
-        var pending = await submitResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var pending = await submitResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(pending);
         Assert.Equal(PropertyListingStatuses.PendingReview, pending!.ListingStatus);
 
@@ -111,14 +112,14 @@ public sealed class PropertyIntegrationTests
             reviewNotes = "Please upload revised specs"
         });
         Assert.Equal(HttpStatusCode.OK, rejectResp.StatusCode);
-        var rejected = await rejectResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var rejected = await rejectResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(rejected);
         Assert.Equal(PropertyListingStatuses.Rejected, rejected!.ListingStatus);
         Assert.Equal("Missing floor plan attachment", rejected.RejectionReason);
 
         var resubmitResp = await adminClient.PatchAsync($"{CompanyAPropertiesPath}/{created.PropertyId}/submit-for-review", null);
         Assert.Equal(HttpStatusCode.OK, resubmitResp.StatusCode);
-        var resubmitted = await resubmitResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var resubmitted = await resubmitResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.Equal(PropertyListingStatuses.PendingReview, resubmitted!.ListingStatus);
 
         // 6. Approve -> Approved
@@ -127,7 +128,7 @@ public sealed class PropertyIntegrationTests
             reviewNotes = "Verified and approved"
         });
         Assert.Equal(HttpStatusCode.OK, approveResp.StatusCode);
-        var approved = await approveResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var approved = await approveResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(approved);
         Assert.Equal(PropertyListingStatuses.Approved, approved!.ListingStatus);
         Assert.NotNull(approved.ReviewedAt);
@@ -135,7 +136,7 @@ public sealed class PropertyIntegrationTests
         // 7. Publish -> Published; editing is blocked (409 Conflict)
         var publishResp = await adminClient.PatchAsync($"{CompanyAPropertiesPath}/{created.PropertyId}/publish", null);
         Assert.Equal(HttpStatusCode.OK, publishResp.StatusCode);
-        var published = await publishResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var published = await publishResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(published);
         Assert.Equal(PropertyListingStatuses.Published, published!.ListingStatus);
         Assert.NotNull(published.PublishedAt);
@@ -152,7 +153,7 @@ public sealed class PropertyIntegrationTests
         // 8. Unpublish -> Unpublished; editing resets to Draft
         var unpublishResp = await adminClient.PatchAsync($"{CompanyAPropertiesPath}/{created.PropertyId}/unpublish", null);
         Assert.Equal(HttpStatusCode.OK, unpublishResp.StatusCode);
-        var unpublished = await unpublishResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var unpublished = await unpublishResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(unpublished);
         Assert.Equal(PropertyListingStatuses.Unpublished, unpublished!.ListingStatus);
 
@@ -165,18 +166,18 @@ public sealed class PropertyIntegrationTests
             description = "Edited after unpublish"
         });
         Assert.Equal(HttpStatusCode.OK, updateUnpublishedResp.StatusCode);
-        var resetToDraft = await updateUnpublishedResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var resetToDraft = await updateUnpublishedResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(resetToDraft);
         Assert.Equal(PropertyListingStatuses.Draft, resetToDraft!.ListingStatus);
 
         // 9. Archive -> IsActive == false and excluded from active GET /
         var archiveResp = await adminClient.PatchAsync($"{CompanyAPropertiesPath}/{created.PropertyId}/archive", null);
         Assert.Equal(HttpStatusCode.OK, archiveResp.StatusCode);
-        var archived = await archiveResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var archived = await archiveResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(archived);
         Assert.False(archived!.IsActive);
 
-        var listAfterArchive = await adminClient.GetFromJsonAsync<List<PropertyEndpoints.PropertyResponse>>(
+        var listAfterArchive = await adminClient.GetFromJsonAsync<List<PropertyResponse>>(
             CompanyAPropertiesPath, JsonOptions);
         Assert.NotNull(listAfterArchive);
         Assert.DoesNotContain(listAfterArchive!, p => p.PropertyId == created.PropertyId);
@@ -203,7 +204,7 @@ public sealed class PropertyIntegrationTests
             price = 3_000_000m
         });
         Assert.Equal(HttpStatusCode.Created, draftCreateResp.StatusCode);
-        var draftProp = await draftCreateResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var draftProp = await draftCreateResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(draftProp);
 
         var pubCreateResp = await adminAClient.PostAsJsonAsync(CompanyAPropertiesPath, new
@@ -214,7 +215,7 @@ public sealed class PropertyIntegrationTests
             price = 6_000_000m
         });
         Assert.Equal(HttpStatusCode.Created, pubCreateResp.StatusCode);
-        var pubProp = await pubCreateResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var pubProp = await pubCreateResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(pubProp);
 
         Assert.Equal(HttpStatusCode.OK, (await adminAClient.PatchAsync($"{CompanyAPropertiesPath}/{pubProp!.PropertyId}/submit-for-review", null)).StatusCode);
@@ -222,7 +223,7 @@ public sealed class PropertyIntegrationTests
         Assert.Equal(HttpStatusCode.OK, (await adminAClient.PatchAsync($"{CompanyAPropertiesPath}/{pubProp.PropertyId}/publish", null)).StatusCode);
 
         // Agent list sees Published, excludes Draft
-        var agentList = await agentAClient.GetFromJsonAsync<List<PropertyEndpoints.PropertyResponse>>(
+        var agentList = await agentAClient.GetFromJsonAsync<List<PropertyResponse>>(
             CompanyAPropertiesPath, JsonOptions);
         Assert.NotNull(agentList);
         Assert.Contains(agentList!, p => p.PropertyId == pubProp.PropertyId);
@@ -261,7 +262,7 @@ public sealed class PropertyIntegrationTests
         Assert.Equal(HttpStatusCode.Forbidden, (await adminBClient.GetAsync($"{CompanyAPropertiesPath}/{pubProp.PropertyId}")).StatusCode);
 
         // Company B tenant isolation: Company B's own property list does not include Company A's published listing
-        var companyBList = await adminBClient.GetFromJsonAsync<List<PropertyEndpoints.PropertyResponse>>(
+        var companyBList = await adminBClient.GetFromJsonAsync<List<PropertyResponse>>(
             CompanyBPropertiesPath, JsonOptions);
         Assert.NotNull(companyBList);
         Assert.DoesNotContain(companyBList!, p => p.PropertyId == pubProp.PropertyId);

@@ -4,8 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -26,118 +26,56 @@ namespace RealEstate.api.Endpoints;
 //     AssignedAgentUserId matches the authenticated Agent's user ID (403 Forbidden otherwise).
 public static class SalesOpportunityEndpoints
 {
-    private const int MaxSerializableRetries = 3;
-    private const int SqlDeadlockErrorNumber = 1205;
-
-    private static readonly AsyncLocal<Dictionary<string, string>?> ActiveDeserializationErrors = new();
-
-    // Client-supplied fields for creating a new sales opportunity (always starts in Prospecting stage).
-    // Server-controlled fields (SalesOpportunityId, AssignedAgentUserId, AssignedAt, Stage, StageChangedAt,
-    // ClosedAmount, ClosedAt, LossReason, OutcomeNotes, CancellationReason, CancelledAt, IsActive, CreatedAt, UpdatedAt) are excluded.
-    // AssignedAgentUserId is automatically inherited from Lead.AssignedAgentUserId first, then Property.AssignedAgentUserId.
-    public sealed class CreateSalesOpportunityRequest : IJsonOnDeserializing, IJsonOnDeserialized
-    {
-        public string? OpportunityCode { get; set; }
-
-        public string? Title { get; set; }
-
-        public int? LeadId { get; set; }
-
-        public int? PropertyId { get; set; }
-
-        public decimal? EstimatedValue { get; set; }
-
-        [JsonConverter(typeof(ExpectedCloseDateConverter))]
-        public DateOnly? ExpectedCloseDate { get; set; }
-
-        public string? Notes { get; set; }
-
-        [JsonIgnore]
-        internal Dictionary<string, string>? DeserializationErrors { get; private set; }
-
-        void IJsonOnDeserializing.OnDeserializing() =>
-            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        void IJsonOnDeserialized.OnDeserialized()
+    internal static readonly SerializableTransactionOptions SerializableTransactionConfig =
+        CustomerLoyaltyEvaluationService.WithLoyaltyOutboxRetry(new()
         {
-            DeserializationErrors = ActiveDeserializationErrors.Value;
-            ActiveDeserializationErrors.Value = null;
-        }
-    }
+            MaxRetries = SerializableTransactionExecutor.DefaultMaxRetries,
+            IsolationLevel = IsolationLevel.Serializable,
+            RetryDelayStepMs = SerializableTransactionExecutor.DefaultRetryDelayStepMs,
+            IncludeSqlLockTimeout = false,
+            IncludeRecordCodeLockConflicts = false,
+            WalkFullExceptionChainForDeadlock = false,
+            CloseConnectionOnTransientRetry = true,
+            CatchDbUpdateConcurrencyException = true,
+            CatchConstraintConflict = true,
+            WalkFullExceptionChainForConstraintConflict = false,
+            TransientRetriesExhaustedResult = static () => Results.Conflict(new
+            {
+                message = "Concurrency conflict: another concurrent update modified the sales opportunity or its offers. Please retry."
+            }),
+            ConcurrencyConflictResult = static _ => Results.Conflict(new
+            {
+                message = "Concurrency conflict: the sales opportunity was modified concurrently."
+            }),
+            ConstraintConflictResult = static ex =>
+            {
+                var sqlMessage = (ex.InnerException as SqlException)?.Message ?? string.Empty;
+                if (sqlMessage.Contains("UX_SalesOpportunities_Lead_Property_Open", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "An active open sales opportunity already exists for this Lead and Property."
+                    });
+                }
 
-    // Client-editable fields for updating an existing open sales opportunity.
-    // LeadId, PropertyId, AssignedAgentUserId, AssignedAt, Stage, StageChangedAt, ClosedAmount, ClosedAt,
-    // LossReason, OutcomeNotes, CancellationReason, CancelledAt, IsActive, CreatedAt, and UpdatedAt are immutable/server-controlled and excluded.
-    public sealed class UpdateSalesOpportunityRequest : IJsonOnDeserializing, IJsonOnDeserialized
-    {
-        public string? OpportunityCode { get; set; }
+                if (sqlMessage.Contains("UX_SalesOpportunities_Property_Won", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "This Property already has an active Won sales opportunity."
+                    });
+                }
 
-        public string? Title { get; set; }
-
-        public decimal? EstimatedValue { get; set; }
-
-        [JsonConverter(typeof(ExpectedCloseDateConverter))]
-        public DateOnly? ExpectedCloseDate { get; set; }
-
-        public string? Notes { get; set; }
-
-        [JsonIgnore]
-        internal Dictionary<string, string>? DeserializationErrors { get; private set; }
-
-        void IJsonOnDeserializing.OnDeserializing() =>
-            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        void IJsonOnDeserialized.OnDeserialized()
-        {
-            DeserializationErrors = ActiveDeserializationErrors.Value;
-            ActiveDeserializationErrors.Value = null;
-        }
-    }
-
-    public sealed class ChangeSalesOpportunityStageRequest
-    {
-        public string? Stage { get; set; }
-    }
-
-    public sealed class LoseSalesOpportunityRequest
-    {
-        public string? LossReason { get; set; }
-
-        public string? OutcomeNotes { get; set; }
-    }
-
-    public sealed class CancelSalesOpportunityRequest
-    {
-        public string? CancellationReason { get; set; }
-    }
-
-    public sealed class SalesOpportunityResponse
-    {
-        public required int SalesOpportunityId { get; init; }
-        public required string OpportunityCode { get; init; }
-        public required string Title { get; init; }
-        public required int LeadId { get; init; }
-        public required string LeadName { get; init; }
-        public required int PropertyId { get; init; }
-        public required string PropertyCode { get; init; }
-        public required string PropertyName { get; init; }
-        public required string AssignedAgentUserId { get; init; }
-        public required DateTime AssignedAt { get; init; }
-        public required string Stage { get; init; }
-        public required DateTime StageChangedAt { get; init; }
-        public decimal? EstimatedValue { get; init; }
-        public DateOnly? ExpectedCloseDate { get; init; }
-        public string? Notes { get; init; }
-        public decimal? ClosedAmount { get; init; }
-        public DateTime? ClosedAt { get; init; }
-        public string? LossReason { get; init; }
-        public string? OutcomeNotes { get; init; }
-        public string? CancellationReason { get; init; }
-        public DateTime? CancelledAt { get; init; }
-        public required bool IsActive { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? UpdatedAt { get; init; }
-    }
+                return Results.Conflict(new
+                {
+                    message = "Unable to save the sales opportunity update due to a database constraint conflict."
+                });
+            },
+            FallbackConflictResult = static () => Results.Conflict(new
+            {
+                message = "Concurrency conflict: unable to complete the sales opportunity update due to concurrent modifications."
+            })
+        });
 
     private sealed class ValidatedCreateOpportunityInput
     {
@@ -185,72 +123,6 @@ public static class SalesOpportunityEndpoints
         public required bool IsActive { get; init; }
         public required DateTime CreatedAt { get; init; }
         public DateTime? UpdatedAt { get; init; }
-    }
-
-    private sealed class ExpectedCloseDateConverter : JsonConverter<DateOnly?>
-    {
-        private const string FieldName = nameof(CreateSalesOpportunityRequest.ExpectedCloseDate);
-
-        public override DateOnly? Read(
-            ref Utf8JsonReader reader,
-            Type typeToConvert,
-            JsonSerializerOptions options)
-        {
-            if (reader.TokenType == JsonTokenType.Null)
-            {
-                return null;
-            }
-
-            if (reader.TokenType != JsonTokenType.String)
-            {
-                RecordError($"{FieldName} must be an ISO 8601 calendar date string in 'yyyy-MM-dd' format.");
-                reader.Skip();
-                return null;
-            }
-
-            var raw = reader.GetString()?.Trim();
-            if (string.IsNullOrEmpty(raw))
-            {
-                return null;
-            }
-
-            if (!DateOnly.TryParseExact(
-                    raw,
-                    "yyyy-MM-dd",
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var parsed))
-            {
-                RecordError($"{FieldName} must be a valid calendar date in 'yyyy-MM-dd' format.");
-                return null;
-            }
-
-            return parsed;
-        }
-
-        public override void Write(
-            Utf8JsonWriter writer,
-            DateOnly? value,
-            JsonSerializerOptions options)
-        {
-            if (value.HasValue)
-            {
-                writer.WriteStringValue(value.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            }
-            else
-            {
-                writer.WriteNullValue();
-            }
-        }
-
-        private static void RecordError(string message)
-        {
-            var errors = ActiveDeserializationErrors.Value;
-            if (errors is not null)
-            {
-                errors[FieldName] = message;
-            }
-        }
     }
 
     public static IEndpointRouteBuilder MapSalesOpportunityEndpoints(this IEndpointRouteBuilder app)
@@ -322,7 +194,7 @@ public static class SalesOpportunityEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -495,6 +367,7 @@ public static class SalesOpportunityEndpoints
                             resolvedProperty.PropertyCode,
                             resolvedProperty.PropertyName));
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -761,7 +634,7 @@ public static class SalesOpportunityEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -860,6 +733,7 @@ public static class SalesOpportunityEndpoints
 
                     return Results.Ok(ToResponse(updatedProjection!));
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -973,7 +847,7 @@ public static class SalesOpportunityEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1095,6 +969,7 @@ public static class SalesOpportunityEndpoints
 
                     return Results.Ok(ToResponse(updatedProjection!));
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1169,7 +1044,7 @@ public static class SalesOpportunityEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1278,6 +1153,7 @@ public static class SalesOpportunityEndpoints
 
                     return Results.Ok(ToResponse(updatedProjection!));
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1291,6 +1167,7 @@ public static class SalesOpportunityEndpoints
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1352,29 +1229,32 @@ public static class SalesOpportunityEndpoints
                 return tenantError;
             }
 
-            await using var db = tenantDb!;
+            long? queuedCancelLoyaltyRequestId = null;
+            IResult cancelTxResult;
 
-            return await ExecuteSerializableAsync(
-                db,
-                async (transaction, ct) =>
-                {
-                    var opportunity = await db.SalesOpportunities
-                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
-
-                    if (opportunity is null)
+            await using (var db = tenantDb!)
+            {
+                cancelTxResult = await SerializableTransactionExecutor.ExecuteSerializableAsync(
+                    db,
+                    async (transaction, ct) =>
                     {
-                        await transaction.RollbackAsync(ct);
-                        return Results.NotFound(new
+                        var opportunity = await db.SalesOpportunities
+                            .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+
+                        if (opportunity is null)
                         {
-                            message = $"Sales opportunity with ID {opportunityId} does not exist."
-                        });
-                    }
+                            await transaction.RollbackAsync(ct);
+                            return Results.NotFound(new
+                            {
+                                message = $"Sales opportunity with ID {opportunityId} does not exist."
+                            });
+                        }
 
-                    if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
-                    {
-                        await transaction.RollbackAsync(ct);
-                        return Forbidden("Forbidden: you can only cancel sales opportunities assigned to you.");
-                    }
+                        if (!string.Equals(opportunity.AssignedAgentUserId, currentUser.UserId, StringComparison.Ordinal))
+                        {
+                            await transaction.RollbackAsync(ct);
+                            return Forbidden("Forbidden: you can only cancel sales opportunities assigned to you.");
+                        }
 
                     if (!opportunity.IsActive)
                     {
@@ -1455,11 +1335,35 @@ public static class SalesOpportunityEndpoints
                         ct);
                     await db.SaveChangesAsync(ct);
 
+                    var queuedRequest = await loyaltyService.EnqueueLeadRecalculationAsync(
+                        db,
+                        opportunity.LeadId,
+                        LoyaltyTriggerSources.OpportunityCancelled,
+                        opportunity.OpportunityCode,
+                        currentUser.UserId,
+                        notes: null,
+                        ct);
+
                     await transaction.CommitAsync(ct);
+                    queuedCancelLoyaltyRequestId = queuedRequest?.LoyaltyRecalculationRequestId;
 
                     return Results.Ok(ToResponse(updatedProjection!));
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
+            }
+
+            if (queuedCancelLoyaltyRequestId is > 0)
+            {
+                await loyaltyService.TryProcessRecalculationRequestPostCommitAsync(
+                    companyId,
+                    companyDatabaseId,
+                    queuedCancelLoyaltyRequestId.Value,
+                    currentUser.UserId,
+                    CancellationToken.None);
+            }
+
+            return cancelTxResult;
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 8. Soft-archive a sales opportunity (Agent only; own opportunity only; Serializable transaction; blocked for Won opportunities or Accepted/Submitted offers)
@@ -1471,6 +1375,7 @@ public static class SalesOpportunityEndpoints
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1502,14 +1407,17 @@ public static class SalesOpportunityEndpoints
                 return tenantError;
             }
 
-            await using var db = tenantDb!;
+            long? queuedArchiveLoyaltyRequestId = null;
+            IResult archiveTxResult;
 
-            return await ExecuteSerializableAsync(
-                db,
-                async (transaction, ct) =>
-                {
-                    var opportunity = await db.SalesOpportunities
-                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+            await using (var db = tenantDb!)
+            {
+                archiveTxResult = await SerializableTransactionExecutor.ExecuteSerializableAsync(
+                    db,
+                    async (transaction, ct) =>
+                    {
+                        var opportunity = await db.SalesOpportunities
+                            .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
 
                     if (opportunity is null)
                     {
@@ -1612,11 +1520,35 @@ public static class SalesOpportunityEndpoints
                         ct);
                     await db.SaveChangesAsync(ct);
 
+                    var queuedRequest = await loyaltyService.EnqueueLeadRecalculationAsync(
+                        db,
+                        opportunity.LeadId,
+                        LoyaltyTriggerSources.OpportunityArchived,
+                        opportunity.OpportunityCode,
+                        currentUser.UserId,
+                        notes: null,
+                        ct);
+
                     await transaction.CommitAsync(ct);
+                    queuedArchiveLoyaltyRequestId = queuedRequest?.LoyaltyRecalculationRequestId;
 
                     return Results.Ok(ToResponse(archivedProjection!));
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
+            }
+
+            if (queuedArchiveLoyaltyRequestId is > 0)
+            {
+                await loyaltyService.TryProcessRecalculationRequestPostCommitAsync(
+                    companyId,
+                    companyDatabaseId,
+                    queuedArchiveLoyaltyRequestId.Value,
+                    currentUser.UserId,
+                    CancellationToken.None);
+            }
+
+            return archiveTxResult;
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 9. Restore an archived sales opportunity (Admin: any eligible opportunity; Agent: own eligible opportunities only; enforces parent/index/lifecycle guards)
@@ -1628,6 +1560,7 @@ public static class SalesOpportunityEndpoints
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
@@ -1659,14 +1592,17 @@ public static class SalesOpportunityEndpoints
                 return tenantError;
             }
 
-            await using var db = tenantDb!;
+            long? queuedRestoreLoyaltyRequestId = null;
+            IResult restoreTxResult;
 
-            return await ExecuteSerializableAsync(
-                db,
-                async (transaction, ct) =>
-                {
-                    var opportunity = await db.SalesOpportunities
-                        .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
+            await using (var db = tenantDb!)
+            {
+                restoreTxResult = await SerializableTransactionExecutor.ExecuteSerializableAsync(
+                    db,
+                    async (transaction, ct) =>
+                    {
+                        var opportunity = await db.SalesOpportunities
+                            .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
 
                     Lead? parentLead = null;
                     Property? parentProperty = null;
@@ -1749,11 +1685,35 @@ public static class SalesOpportunityEndpoints
                         ct);
                     await db.SaveChangesAsync(ct);
 
+                    var queuedRequest = await loyaltyService.EnqueueLeadRecalculationAsync(
+                        db,
+                        opportunity!.LeadId,
+                        LoyaltyTriggerSources.OpportunityRestored,
+                        opportunity.OpportunityCode,
+                        currentUser.UserId,
+                        notes: null,
+                        ct);
+
                     await transaction.CommitAsync(ct);
+                    queuedRestoreLoyaltyRequestId = queuedRequest?.LoyaltyRecalculationRequestId;
 
                     return Results.Ok(ToResponse(restoredProjection!));
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
+            }
+
+            if (queuedRestoreLoyaltyRequestId is > 0)
+            {
+                await loyaltyService.TryProcessRecalculationRequestPostCommitAsync(
+                    companyId,
+                    companyDatabaseId,
+                    queuedRestoreLoyaltyRequestId.Value,
+                    currentUser.UserId,
+                    CancellationToken.None);
+            }
+
+            return restoreTxResult;
         });
 
         return app;
@@ -1802,89 +1762,6 @@ public static class SalesOpportunityEndpoints
         Results.Json(
             new { message },
             statusCode: StatusCodes.Status403Forbidden);
-
-    private static async Task<IResult> ExecuteSerializableAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            try
-            {
-                await using var transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "Concurrency conflict: another concurrent update modified the sales opportunity or its offers. Please retry."
-                    });
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Concurrency conflict: the sales opportunity was modified concurrently."
-                });
-            }
-            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                var sqlMessage = (ex.InnerException as SqlException)?.Message ?? string.Empty;
-                if (sqlMessage.Contains("UX_SalesOpportunities_Lead_Property_Open", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "An active open sales opportunity already exists for this Lead and Property."
-                    });
-                }
-
-                if (sqlMessage.Contains("UX_SalesOpportunities_Property_Won", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "This Property already has an active Won sales opportunity."
-                    });
-                }
-
-                return Results.Conflict(new
-                {
-                    message = "Unable to save the sales opportunity update due to a database constraint conflict."
-                });
-            }
-        }
-
-        return Results.Conflict(new
-        {
-            message = "Concurrency conflict: unable to complete the sales opportunity update due to concurrent modifications."
-        });
-    }
-
-    private static bool IsTransientSerializationDeadlock(Exception ex) =>
-        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
-        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
-
-    private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
 
     private static async Task<SalesOpportunityProjection?> ProjectByIdAsync(
         TenantCRMdbContext db,

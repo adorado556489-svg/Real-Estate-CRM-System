@@ -1,5 +1,6 @@
 using System.Text;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
 using RealEstate.desktop.Services;
@@ -22,7 +23,7 @@ public sealed class ArchivedRecordRestoredEventArgs : EventArgs
 }
 
 /// <summary>
-/// Role-aware Archived Records workspace backed by RealEstate.api
+/// Role-aware Archived Records workspace backed by <see cref="ArchivedRecordsController"/>
 /// (/companies/{companyId}/databases/{companyDatabaseId}/archived-records).
 /// Displays only genuinely archived records (IsActive = false) that the current role
 /// is authorized to view and allows restoring eligible items through backend endpoints.
@@ -36,12 +37,7 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
         Error,
     }
 
-    private sealed record ModuleFilterOption(string Label, string? ApiValue)
-    {
-        public override string ToString() => Label;
-    }
-
-    private readonly CrmApiClient _api;
+    private readonly ArchivedRecordsController _controller;
     private readonly CancellationTokenSource _viewCts = new();
     private CancellationTokenSource? _loadCts;
 
@@ -73,35 +69,36 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("Module", 128, 94f),
-        new("RecordCode", 108, 86f),
-        new("Title", 126, 134f),
-        new("SecondaryContext", 150, 150f),
-        new("LifecycleStatus", 122, 92f),
-        new("ArchiveState", 114, 92f),
-        new("AssignedAgent", 108, 96f),
-        new("UpdatedAt", 102, 84f),
+        new("Module", 138, 98f),
+        new("RecordCode", 122, 92f),
+        new("Title", 162, 146f),
+        new("SecondaryContext", 176, 156f),
+        new("LifecycleStatus", 134, 98f),
+        new("ArchiveState", 126, 98f),
+        new("AssignedAgent", 136, 104f),
+        new("UpdatedAt", 132, 92f),
     ];
-
-    private List<ArchivedRecordItemDto> _allItems = [];
-    private Dictionary<string, AgentDirectoryItemDto> _agentLookup = new(StringComparer.Ordinal);
 
     private bool _isLoading;
     private bool _isMutating;
     private bool _isBindingGrid;
-    private bool _hasLoadError;
     private bool _isSyncingFilters;
     private bool _isInitialized;
     private bool _layingOutCanvas;
     private int _scrollOffset;
 
-    private bool IsAdmin => _api.Session.IsAdmin;
+    private bool IsAdmin => _controller.IsAdmin;
 
     public event EventHandler<ArchivedRecordRestoredEventArgs>? RecordRestored;
 
     public ArchivedRecordsView(CrmApiClient api)
+        : this(new ArchivedRecordsController(api))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public ArchivedRecordsView(ArchivedRecordsController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         SuspendLayout();
         try
@@ -144,6 +141,7 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
                 ForeColor = Theme.TextPrimary,
             };
             PopulateModuleFilterOptions();
+            GridStyler.ConfigureAutoDropDownWidth(_cmbModuleFilter, this);
             _cmbModuleFilter.SelectedIndexChanged += async (_, _) =>
             {
                 if (!_isSyncingFilters)
@@ -297,22 +295,16 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
 
     private void PopulateModuleFilterOptions()
     {
+        var options = _controller.GetModuleFilterOptions();
         _isSyncingFilters = true;
         try
         {
             _cmbModuleFilter.Items.Clear();
-            _cmbModuleFilter.Items.Add(new ModuleFilterOption(
-                IsAdmin ? "All Supported Modules" : "All Permitted Modules",
-                null));
-
-            if (IsAdmin)
+            foreach (var option in options)
             {
-                _cmbModuleFilter.Items.Add(new ModuleFilterOption("Properties", ArchivedModules.Properties));
+                _cmbModuleFilter.Items.Add(option);
             }
 
-            _cmbModuleFilter.Items.Add(new ModuleFilterOption("Leads", ArchivedModules.Leads));
-            _cmbModuleFilter.Items.Add(new ModuleFilterOption("Sales Opportunities", ArchivedModules.SalesOpportunities));
-            _cmbModuleFilter.Items.Add(new ModuleFilterOption("Offers", ArchivedModules.Offers));
             _cmbModuleFilter.SelectedIndex = 0;
         }
         finally
@@ -625,31 +617,11 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
 
     private void UpdateSubtitle()
     {
-        var company = _api.Session.Company;
-        string companyText = company is not null && !string.IsNullOrWhiteSpace(company.CompanyName)
-            ? company.CompanyName
-            : "Active Company";
-
-        int? dbId = _api.Session.ActiveCompanyDatabaseId;
-        var dbSummary = dbId.HasValue
-            ? _api.Session.TenantDatabases.FirstOrDefault(db => db.CompanyDatabaseId == dbId.Value)
-            : null;
-
-        string dbText = dbSummary is not null && !string.IsNullOrWhiteSpace(dbSummary.CompanyName)
-            ? dbSummary.CompanyName
-            : dbId.HasValue
-                ? $"Database {dbId.Value}"
-                : "Tenant Database";
-
-        string scopeText = IsAdmin
-            ? "Administrator archive recovery across Properties, Leads, Sales Opportunities & Offers"
-            : "Agent archive recovery for your Leads, Sales Opportunities & Offers";
-
-        _pageTitle.Subtitle = $"{companyText} • {dbText} — {scopeText}";
+        _pageTitle.Subtitle = _controller.BuildHeaderSubtitle();
     }
 
     private string? GetSelectedModuleFilter() =>
-        (_cmbModuleFilter.SelectedItem as ModuleFilterOption)?.ApiValue;
+        (_cmbModuleFilter.SelectedItem as ArchivedModuleFilterOption)?.ApiValue;
 
     private async Task ResetFiltersAsync()
     {
@@ -684,69 +656,26 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
         _loadCts = cts;
 
         _isLoading = true;
-        _hasLoadError = false;
         UpdateActionState();
         _lblFooter.Text = "Loading archived records from API...";
         UpdateEmptyStateOverlay(0);
 
         try
         {
-            var archivedTask = _api.GetArchivedRecordsAsync(
-                new ArchivedRecordsQuery
-                {
-                    Module = GetSelectedModuleFilter(),
-                },
-                cts.Token);
-
-            var agentsTask = TryLoadAgentDirectorySafeAsync(cts.Token);
-            await Task.WhenAll(archivedTask, agentsTask);
-
-            if (IsDisposed || cts.IsCancellationRequested)
+            var result = await _controller.LoadArchivedRecordsAsync(GetSelectedModuleFilter(), cts.Token);
+            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
-            _allItems = archivedTask.Result.Items.ToList();
-            var loadedAgents = agentsTask.Result;
-            if (loadedAgents is not null)
+            if (!result.Succeeded)
             {
-                _agentLookup = loadedAgents
-                    .Where(a => !string.IsNullOrWhiteSpace(a.Id))
-                    .GroupBy(a => a.Id, StringComparer.Ordinal)
-                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+                ApplySearchFilter(clearSelection: true);
+                ShowBanner(result.ErrorMessage ?? "Unable to load archived records.", BannerKind.Error, showRetry: true);
+                return;
             }
 
-            _hasLoadError = false;
             ApplySearchFilter(selectModule, selectRecordId, clearSelection);
-        }
-        catch (OperationCanceledException)
-        {
-            // Superseded by newer reload or disposal.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _allItems = [];
-                _hasLoadError = true;
-                ApplySearchFilter(clearSelection: true);
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _allItems = [];
-                _hasLoadError = true;
-                ApplySearchFilter(clearSelection: true);
-                ShowBanner($"Unexpected error while loading archived records: {ex.Message}", BannerKind.Error, showRetry: true);
-            }
         }
         finally
         {
@@ -762,48 +691,13 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
         }
     }
 
-    private async Task<List<AgentDirectoryItemDto>?> TryLoadAgentDirectorySafeAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await _api.GetAgentsAsync(includeInactive: IsAdmin, search: null, cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (ApiClientException ex) when (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-        {
-            throw;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
     private void ApplySearchFilter(string? selectModule = null, int? selectRecordId = null, bool clearSelection = false)
     {
         var previous = clearSelection ? null : GetSelectedItem();
         string? targetModule = selectModule ?? previous?.Module;
         int? targetId = selectRecordId ?? previous?.RecordId;
 
-        string query = _txtSearch.Text.Trim();
-        IEnumerable<ArchivedRecordItemDto> filtered = _allItems;
-        if (!string.IsNullOrEmpty(query))
-        {
-            filtered = filtered.Where(item =>
-                item.RecordCode.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.SecondaryContext.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.ModuleLabel.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.Module.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.LifecycleStatus.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (!string.IsNullOrWhiteSpace(item.RestoreBlockReason) && item.RestoreBlockReason.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                ResolveAgentDisplay(item.AssignedAgentUserId).Contains(query, StringComparison.OrdinalIgnoreCase));
-        }
-
-        var list = filtered.ToList();
+        var list = _controller.FilterItems(_txtSearch.Text);
 
         _isBindingGrid = true;
         try
@@ -861,14 +755,15 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
         UpdateEmptyStateOverlay(list.Count);
 
         string? moduleLabel = GetSelectedModuleFilter() is not null
-            ? (_cmbModuleFilter.SelectedItem as ModuleFilterOption)?.Label
+            ? (_cmbModuleFilter.SelectedItem as ArchivedModuleFilterOption)?.Label
             : null;
+        int totalCount = _controller.AllItems.Count;
 
-        if (_hasLoadError)
+        if (_controller.HasLoadError)
         {
             _lblFooter.Text = "Unable to load archived records.";
         }
-        else if (_allItems.Count == list.Count)
+        else if (totalCount == list.Count)
         {
             int restorableCount = list.Count(i => i.CanRestore);
             _lblFooter.Text = moduleLabel is null
@@ -877,7 +772,7 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
         }
         else
         {
-            _lblFooter.Text = $"Showing {list.Count} of {_allItems.Count} archived record(s) matching search.";
+            _lblFooter.Text = $"Showing {list.Count} of {totalCount} archived record(s) matching search.";
         }
     }
 
@@ -893,11 +788,11 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
         {
             _lblEmptyState.Text = "Loading archived records...";
         }
-        else if (_hasLoadError)
+        else if (_controller.HasLoadError)
         {
             _lblEmptyState.Text = "Unable to load archived records. Use Retry above to try again.";
         }
-        else if (_allItems.Count == 0)
+        else if (_controller.AllItems.Count == 0)
         {
             string? selectedModule = GetSelectedModuleFilter();
             _lblEmptyState.Text = selectedModule is null
@@ -915,22 +810,11 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
         _lblEmptyState.BringToFront();
     }
 
-    private string ResolveAgentDisplay(string? assignedAgentUserId)
-    {
-        return LeadDialogHelper.ResolveAgentDisplay(
-            assignedAgentUserId,
-            _agentLookup,
-            _api.Session.User,
-            unassignedText: "Unassigned",
-            fallbackText: "Assigned Agent");
-    }
+    private string ResolveAgentDisplay(string? assignedAgentUserId) =>
+        _controller.ResolveAgentDisplay(assignedAgentUserId);
 
-    private static string FormatLifecycleStatus(ArchivedRecordItemDto item) => item.Module switch
-    {
-        ArchivedModules.Properties => PropertyListingStatuses.ToDisplayLabel(item.LifecycleStatus),
-        ArchivedModules.SalesOpportunities => SalesOpportunityStages.ToDisplayLabel(item.LifecycleStatus),
-        _ => item.LifecycleStatus,
-    };
+    private static string FormatLifecycleStatus(ArchivedRecordItemDto item) =>
+        ArchivedRecordsController.FormatLifecycleStatus(item);
 
     private static string FormatLocalShortDate(DateTime value)
     {
@@ -947,36 +831,17 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
     private void UpdateActionState()
     {
         var selected = GetSelectedItem();
-        bool hasSelection = selected is not null;
         bool busy = _isLoading || _isMutating;
+        var state = _controller.EvaluateActionState(selected, busy);
 
-        _cmbModuleFilter.Enabled = !busy;
-        _btnResetFilters.Enabled = !busy;
-        _btnRefresh.Enabled = !busy;
-        _btnRetry.Enabled = !busy;
-        _btnDetails.Enabled = !busy && hasSelection;
-        _btnRestore.Enabled = !busy && selected is { CanRestore: true };
+        _cmbModuleFilter.Enabled = state.CanEditFilters;
+        _btnResetFilters.Enabled = state.CanEditFilters;
+        _btnRefresh.Enabled = state.CanRefresh;
+        _btnRetry.Enabled = state.CanRetry;
+        _btnDetails.Enabled = state.CanViewDetails;
+        _btnRestore.Enabled = state.CanRestore;
 
-        _lblActionHint.Text = BuildActionHint(selected);
-    }
-
-    private string BuildActionHint(ArchivedRecordItemDto? selected)
-    {
-        if (selected is null)
-        {
-            return IsAdmin
-                ? "Select an archived Property, Lead, Sales Opportunity, or Offer to inspect details or restore."
-                : "Select one of your archived Leads, Sales Opportunities, or Offers to inspect details or restore.";
-        }
-
-        if (!selected.CanRestore)
-        {
-            return string.IsNullOrWhiteSpace(selected.RestoreBlockReason)
-                ? $"{selected.RecordCode} cannot currently be restored due to parent or lifecycle constraints."
-                : $"Restore blocked: {selected.RestoreBlockReason}";
-        }
-
-        return $"Eligible to restore {selected.ModuleLabel} '{selected.RecordCode}' — preserves '{FormatLifecycleStatus(selected)}' status, dates, financial values, and ownership.";
+        _lblActionHint.Text = state.ActionHint;
     }
 
     private void ViewSelectedDetails()
@@ -1046,40 +911,20 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
 
         try
         {
-            switch (selected.Module)
-            {
-                case ArchivedModules.Properties:
-                    await _api.RestorePropertyAsync(selected.RecordId, _viewCts.Token);
-                    break;
-
-                case ArchivedModules.Leads:
-                    await _api.RestoreLeadAsync(selected.RecordId, _viewCts.Token);
-                    break;
-
-                case ArchivedModules.SalesOpportunities:
-                    await _api.RestoreSalesOpportunityAsync(selected.RecordId, _viewCts.Token);
-                    break;
-
-                case ArchivedModules.Offers:
-                    if (!selected.ParentRecordId.HasValue || selected.ParentRecordId.Value <= 0)
-                    {
-                        throw new ApiClientException("Offer parent Sales Opportunity ID is missing.");
-                    }
-
-                    await _api.RestoreOfferAsync(selected.ParentRecordId.Value, selected.RecordId, _viewCts.Token);
-                    break;
-
-                default:
-                    throw new ApiClientException($"Module '{selected.Module}' does not support restoration.");
-            }
-
-            if (IsDisposed)
+            var result = await _controller.RestoreRecordAsync(selected, _viewCts.Token);
+            if (IsDisposed || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
+            if (!result.Succeeded)
+            {
+                ShowBanner(result.ErrorMessage ?? "Unable to restore record.", BannerKind.Error, showRetry: false);
+                return;
+            }
+
             ShowBanner(
-                $"Restored {selected.ModuleLabel} '{selected.RecordCode} — {selected.Title}' back to active {ArchivedModules.ToDisplayLabel(selected.Module)}.",
+                result.SuccessMessage ?? $"Restored {selected.ModuleLabel} '{selected.RecordCode}'.",
                 BannerKind.Success,
                 showRetry: false);
 
@@ -1088,29 +933,6 @@ public sealed class ArchivedRecordsView : UserControl, IScrollHost
             RecordRestored?.Invoke(
                 this,
                 new ArchivedRecordRestoredEventArgs(selected.Module, selected.RecordId, selected.ParentRecordId));
-        }
-        catch (OperationCanceledException)
-        {
-            // View disposed.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            if (!IsDisposed)
-            {
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: false);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed)
-            {
-                ShowBanner($"Unexpected error while restoring record: {ex.Message}", BannerKind.Error, showRetry: false);
-            }
         }
         finally
         {

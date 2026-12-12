@@ -1,6 +1,7 @@
 using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -12,32 +13,6 @@ namespace RealEstate.api.Endpoints;
 public static class ArchivedRecordsEndpoints
 {
     private const int MaxSearchLength = 200;
-
-    public sealed class ArchivedRecordItemResponse
-    {
-        public required string Module { get; init; }
-        public required string ModuleLabel { get; init; }
-        public required int RecordId { get; init; }
-        public int? ParentRecordId { get; init; }
-        public required string RecordCode { get; init; }
-        public required string Title { get; init; }
-        public required string SecondaryContext { get; init; }
-        public required string LifecycleStatus { get; init; }
-        public required string ArchiveState { get; init; }
-        public decimal? Amount { get; init; }
-        public string? AssignedAgentUserId { get; init; }
-        public required bool CanRestore { get; init; }
-        public string? RestoreBlockReason { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? ArchivedOrUpdatedAt { get; init; }
-    }
-
-    public sealed class ArchivedRecordsResponse
-    {
-        public required IReadOnlyList<string> AvailableModules { get; init; }
-        public required int TotalCount { get; init; }
-        public required IReadOnlyList<ArchivedRecordItemResponse> Items { get; init; }
-    }
 
     public static IEndpointRouteBuilder MapArchivedRecordsEndpoints(this IEndpointRouteBuilder app)
     {
@@ -87,7 +62,7 @@ public static class ArchivedRecordsEndpoints
                 return ArchiveRestoreRules.ToHttpResult(authDecision);
             }
 
-            var (tenantDb, tenantError) = await CreateTenantDbAsync(
+            var (tenantDb, tenantError) = await TenantEndpointHelper.CreateTenantDbAsync(
                 tenantDbContextFactory, companyId, companyDatabaseId, cancellationToken);
 
             if (tenantError is not null)
@@ -476,65 +451,4 @@ public static class ArchivedRecordsEndpoints
 
     private static DateTime? SpecifyUtc(DateTime? utcValue) =>
         utcValue.HasValue ? DateTime.SpecifyKind(utcValue.Value, DateTimeKind.Utc) : null;
-
-    private static async Task<(TenantCRMdbContext? TenantDb, IResult? Error)> CreateTenantDbAsync(
-        ITenantDbContextFactory tenantDbContextFactory,
-        int companyId,
-        int companyDatabaseId,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var tenantDb = await tenantDbContextFactory.CreateDbContextAsync(
-                companyId,
-                companyDatabaseId,
-                cancellationToken);
-
-            return (tenantDb, null);
-        }
-        catch (TenantAuthenticationRequiredException)
-        {
-            return (null, Results.Unauthorized());
-        }
-        catch (TenantAccessForbiddenException)
-        {
-            return (null, Results.Json(
-                new { message = "Forbidden: you do not have permission to access resources belonging to another company." },
-                statusCode: StatusCodes.Status403Forbidden));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("No active tenant database registration", StringComparison.Ordinal))
-        {
-            return (null, Results.NotFound(new
-            {
-                message = "The requested tenant database registration does not exist or is inactive."
-            }));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.StartsWith("Multiple active tenant database registrations", StringComparison.Ordinal))
-        {
-            return (null, Results.BadRequest(new
-            {
-                message = "Multiple active tenant database registrations exist for this company. Specify an explicit companyDatabaseId."
-            }));
-        }
-        catch (TenantConfigurationException)
-        {
-            return (null, Results.Json(
-                new { message = "Tenant database configuration is incomplete or unavailable." },
-                statusCode: StatusCodes.Status500InternalServerError));
-        }
-        catch (InvalidOperationException ex) when (ex.Message.Contains("is not configured under", StringComparison.Ordinal) ||
-                                                   ex.Message.Contains("is missing on tenant database registration", StringComparison.Ordinal))
-        {
-            return (null, Results.Json(
-                new { message = "Tenant database configuration is incomplete or unavailable." },
-                statusCode: StatusCodes.Status500InternalServerError));
-        }
-        catch (InvalidOperationException)
-        {
-            return (null, Results.BadRequest(new
-            {
-                message = "Unable to resolve the target tenant database request."
-            }));
-        }
-    }
 }

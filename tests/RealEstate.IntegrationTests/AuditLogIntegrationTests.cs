@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
@@ -89,7 +90,7 @@ public sealed class AuditLogIntegrationTests
             role = AppRoles.Agent
         });
         Assert.Equal(HttpStatusCode.Created, createUserResp.StatusCode);
-        var createdUser = await createUserResp.Content.ReadFromJsonAsync<UserEndpoints.UserResponse>(JsonOptions);
+        var createdUser = await createUserResp.Content.ReadFromJsonAsync<UserResponse>(JsonOptions);
         Assert.NotNull(createdUser);
 
         var resetResp = await adminClient.PostAsJsonAsync($"{CompanyAUsersPath}/{createdUser!.Id}/reset-password", new
@@ -109,7 +110,7 @@ public sealed class AuditLogIntegrationTests
             description = "Initial audit listing"
         });
         Assert.Equal(HttpStatusCode.Created, createPropResp.StatusCode);
-        var createdProp = await createPropResp.Content.ReadFromJsonAsync<PropertyEndpoints.PropertyResponse>(JsonOptions);
+        var createdProp = await createPropResp.Content.ReadFromJsonAsync<PropertyResponse>(JsonOptions);
         Assert.NotNull(createdProp);
 
         var updatePropResp = await adminClient.PutAsJsonAsync($"{CompanyAPropertiesPath}/{createdProp!.PropertyId}", new
@@ -154,7 +155,7 @@ public sealed class AuditLogIntegrationTests
         // 4. Query audit logs as Company A Admin and inspect recorded rows
         var listResp = await adminClient.GetAsync($"{CompanyAAuditLogsPath}?page=1&pageSize=100");
         Assert.Equal(HttpStatusCode.OK, listResp.StatusCode);
-        var list = await listResp.Content.ReadFromJsonAsync<AuditLogEndpoints.PaginatedAuditLogsResponse>(JsonOptions);
+        var list = await listResp.Content.ReadFromJsonAsync<PaginatedAuditLogsResponse>(JsonOptions);
         Assert.NotNull(list);
 
         var userCreateItem = Assert.Single(list!.Items, i =>
@@ -185,26 +186,26 @@ public sealed class AuditLogIntegrationTests
         Assert.Equal(AppRoles.Agent, leadUpdateItem.ActorRole);
         Assert.True(leadUpdateItem.HasFieldChanges);
 
-        var leadUpdateDetail = await adminClient.GetFromJsonAsync<AuditLogEndpoints.AuditLogDetailResponse>(
+        var leadUpdateDetail = await adminClient.GetFromJsonAsync<AuditLogDetailResponse>(
             $"{CompanyAAuditLogsPath}/{leadUpdateItem.AuditLogId}", JsonOptions);
         Assert.NotNull(leadUpdateDetail);
         Assert.Contains("\"Status\":\"New\"", leadUpdateDetail!.OldValues);
         Assert.Contains("\"Status\":\"Contacted\"", leadUpdateDetail.NewValues);
         Assert.DoesNotContain("Email", leadUpdateDetail.OldValues);
 
-        var userCreateDetail = await adminClient.GetFromJsonAsync<AuditLogEndpoints.AuditLogDetailResponse>(
+        var userCreateDetail = await adminClient.GetFromJsonAsync<AuditLogDetailResponse>(
             $"{CompanyAAuditLogsPath}/{userCreateItem.AuditLogId}", JsonOptions);
         Assert.NotNull(userCreateDetail);
         Assert.DoesNotContain(secretCreatePw, userCreateDetail!.NewValues ?? string.Empty);
         Assert.DoesNotContain("Password", userCreateDetail.NewValues ?? string.Empty, StringComparison.OrdinalIgnoreCase);
 
-        var userResetDetail = await adminClient.GetFromJsonAsync<AuditLogEndpoints.AuditLogDetailResponse>(
+        var userResetDetail = await adminClient.GetFromJsonAsync<AuditLogDetailResponse>(
             $"{CompanyAAuditLogsPath}/{userResetItem.AuditLogId}", JsonOptions);
         Assert.NotNull(userResetDetail);
         Assert.DoesNotContain(secretResetPw, userResetDetail!.Description);
         Assert.Null(userResetDetail.NewValues);
 
-        var propUpdateDetail = await adminClient.GetFromJsonAsync<AuditLogEndpoints.AuditLogDetailResponse>(
+        var propUpdateDetail = await adminClient.GetFromJsonAsync<AuditLogDetailResponse>(
             $"{CompanyAAuditLogsPath}/{propUpdateItem.AuditLogId}", JsonOptions);
         Assert.NotNull(propUpdateDetail);
         Assert.Contains("\"PropertyName\"", propUpdateDetail!.OldValues);
@@ -349,7 +350,7 @@ public sealed class AuditLogIntegrationTests
         using var leadDoc = JsonDocument.Parse(await leadResp.Content.ReadAsStringAsync());
         string generatedLeadCode = leadDoc.RootElement.GetProperty("leadCode").GetString()!;
 
-        var filteredResp = await adminAClient.GetFromJsonAsync<AuditLogEndpoints.PaginatedAuditLogsResponse>(
+        var filteredResp = await adminAClient.GetFromJsonAsync<PaginatedAuditLogsResponse>(
             $"{CompanyAAuditLogsPath}?entityType={AuditEntityTypes.Lead}&action={AuditActions.LeadCreated}&actorUserId={Uri.EscapeDataString(agentA.UserId)}&search={Uri.EscapeDataString(generatedLeadCode)}",
             JsonOptions);
         Assert.NotNull(filteredResp);
@@ -369,7 +370,7 @@ public sealed class AuditLogIntegrationTests
         Assert.Equal(HttpStatusCode.NotFound, (await adminAClient.GetAsync(tamperedDbPath)).StatusCode);
 
         // Tenant DB B isolation: Company B does not see Company A audit log items
-        var companyBLogs = await adminBClient.GetFromJsonAsync<AuditLogEndpoints.PaginatedAuditLogsResponse>(
+        var companyBLogs = await adminBClient.GetFromJsonAsync<PaginatedAuditLogsResponse>(
             $"{CompanyBAuditLogsPath}?search={Uri.EscapeDataString(generatedLeadCode)}",
             JsonOptions);
         Assert.NotNull(companyBLogs);

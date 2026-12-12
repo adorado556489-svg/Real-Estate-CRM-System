@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.domain.entities;
 using RealEstate.IntegrationTests.Infrastructure;
@@ -59,7 +60,7 @@ public sealed class MiddleNameIntegrationTests
         string agentEmail = $"mid.agent.{tag}@test.invalid";
 
         // 1. Create Agent WITH MiddleName
-        var createWithMiddle = await adminClient.PostAsJsonAsync(UsersBasePath, new UserEndpoints.CreateUserRequest
+        var createWithMiddle = await adminClient.PostAsJsonAsync(UsersBasePath, new CreateUserRequest
         {
             FirstName = "Gabriel",
             MiddleName = "  Santos  ",
@@ -71,24 +72,24 @@ public sealed class MiddleNameIntegrationTests
         });
         Assert.Equal(HttpStatusCode.Created, createWithMiddle.StatusCode);
 
-        var createdUser = await createWithMiddle.Content.ReadFromJsonAsync<UserEndpoints.UserResponse>(JsonOptions);
+        var createdUser = await createWithMiddle.Content.ReadFromJsonAsync<UserResponse>(JsonOptions);
         Assert.NotNull(createdUser);
         Assert.Equal("Santos", createdUser!.MiddleName);
 
-        var fetchedUser = await adminClient.GetFromJsonAsync<UserEndpoints.UserResponse>($"{UsersBasePath}/{createdUser.Id}", JsonOptions);
+        var fetchedUser = await adminClient.GetFromJsonAsync<UserResponse>($"{UsersBasePath}/{createdUser.Id}", JsonOptions);
         Assert.NotNull(fetchedUser);
         Assert.Equal("Santos", fetchedUser!.MiddleName);
 
         // Verify /auth/login and /auth/me both return MiddleName for the newly created user.
         var anonymousClient = _fixture.Factory.CreateClient();
-        var loginResp = await anonymousClient.PostAsJsonAsync("/auth/login", new AuthEndpoints.LoginRequest
+        var loginResp = await anonymousClient.PostAsJsonAsync("/auth/login", new LoginRequest
         {
             Email = agentEmail,
             Password = $"MidTest!1_{tag}",
         });
         Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
 
-        var loginPayload = await loginResp.Content.ReadFromJsonAsync<AuthEndpoints.LoginResponse>(JsonOptions);
+        var loginPayload = await loginResp.Content.ReadFromJsonAsync<LoginResponse>(JsonOptions);
         Assert.NotNull(loginPayload);
         Assert.Equal("Santos", loginPayload!.User.MiddleName);
 
@@ -97,12 +98,12 @@ public sealed class MiddleNameIntegrationTests
         var meResp = await anonymousClient.SendAsync(meRequest);
         Assert.Equal(HttpStatusCode.OK, meResp.StatusCode);
 
-        var mePayload = await meResp.Content.ReadFromJsonAsync<AuthEndpoints.CurrentUserResponse>(JsonOptions);
+        var mePayload = await meResp.Content.ReadFromJsonAsync<CurrentUserResponse>(JsonOptions);
         Assert.NotNull(mePayload);
         Assert.Equal("Santos", mePayload!.User.MiddleName);
 
         // 2. Verify /agents search & FullName formatting with MiddleName
-        var agentsByMiddle = await adminClient.GetFromJsonAsync<List<UserEndpoints.AgentDirectoryItemResponse>>(
+        var agentsByMiddle = await adminClient.GetFromJsonAsync<List<AgentDirectoryItemResponse>>(
             $"{AgentsBasePath}?search=Santos",
             JsonOptions);
         Assert.NotNull(agentsByMiddle);
@@ -112,13 +113,13 @@ public sealed class MiddleNameIntegrationTests
         Assert.Equal("Gabriel Santos Mendoza", matchedAgent.FullName);
 
         // Searching "First Last" still matches an agent who has a MiddleName.
-        var agentsByFirstLast = await adminClient.GetFromJsonAsync<List<UserEndpoints.AgentDirectoryItemResponse>>(
+        var agentsByFirstLast = await adminClient.GetFromJsonAsync<List<AgentDirectoryItemResponse>>(
             $"{AgentsBasePath}?search={Uri.EscapeDataString("Gabriel Mendoza")}",
             JsonOptions);
         Assert.Contains(agentsByFirstLast!, a => a.Id == createdUser.Id);
 
         // 3. Edit Agent to clear MiddleName (blank -> null) and verify FullName has no double space.
-        var clearMiddleResp = await adminClient.PutAsJsonAsync($"{UsersBasePath}/{createdUser.Id}", new UserEndpoints.UpdateUserRequest
+        var clearMiddleResp = await adminClient.PutAsJsonAsync($"{UsersBasePath}/{createdUser.Id}", new UpdateUserRequest
         {
             FirstName = "Gabriel",
             MiddleName = "   ",
@@ -129,11 +130,11 @@ public sealed class MiddleNameIntegrationTests
         });
         Assert.Equal(HttpStatusCode.OK, clearMiddleResp.StatusCode);
 
-        var updatedNoMiddle = await clearMiddleResp.Content.ReadFromJsonAsync<UserEndpoints.UserResponse>(JsonOptions);
+        var updatedNoMiddle = await clearMiddleResp.Content.ReadFromJsonAsync<UserResponse>(JsonOptions);
         Assert.NotNull(updatedNoMiddle);
         Assert.Null(updatedNoMiddle!.MiddleName);
 
-        var refreshedAgents = await adminClient.GetFromJsonAsync<List<UserEndpoints.AgentDirectoryItemResponse>>(
+        var refreshedAgents = await adminClient.GetFromJsonAsync<List<AgentDirectoryItemResponse>>(
             $"{AgentsBasePath}?search={Uri.EscapeDataString(agentEmail)}",
             JsonOptions);
         var noMiddleAgent = refreshedAgents!.Single(a => a.Id == createdUser.Id);
@@ -149,7 +150,7 @@ public sealed class MiddleNameIntegrationTests
         string tag = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
 
         // 1. Create Buyer Lead WITH MiddleName
-        var buyerCreateResp = await agentClient.PostAsJsonAsync(LeadsBasePath, new LeadEndpoints.CreateLeadRequest
+        var buyerCreateResp = await agentClient.PostAsJsonAsync(LeadsBasePath, new CreateLeadRequest
         {
             LeadCode = $"MID-B-{tag}",
             LeadType = LeadTypes.Buyer,
@@ -160,12 +161,12 @@ public sealed class MiddleNameIntegrationTests
             Status = LeadStatuses.Qualified,
         });
         Assert.Equal(HttpStatusCode.Created, buyerCreateResp.StatusCode);
-        var buyerLead = await buyerCreateResp.Content.ReadFromJsonAsync<LeadEndpoints.LeadResponse>(JsonOptions);
+        var buyerLead = await buyerCreateResp.Content.ReadFromJsonAsync<LeadResponse>(JsonOptions);
         Assert.NotNull(buyerLead);
         Assert.Equal("Villanueva", buyerLead!.MiddleName);
 
         // 2. Create Seller Lead WITHOUT MiddleName, then edit it to add MiddleName
-        var sellerCreateResp = await agentClient.PostAsJsonAsync(LeadsBasePath, new LeadEndpoints.CreateLeadRequest
+        var sellerCreateResp = await agentClient.PostAsJsonAsync(LeadsBasePath, new CreateLeadRequest
         {
             LeadCode = $"MID-S-{tag}",
             LeadType = LeadTypes.Seller,
@@ -176,11 +177,11 @@ public sealed class MiddleNameIntegrationTests
             Status = LeadStatuses.Qualified,
         });
         Assert.Equal(HttpStatusCode.Created, sellerCreateResp.StatusCode);
-        var sellerLead = await sellerCreateResp.Content.ReadFromJsonAsync<LeadEndpoints.LeadResponse>(JsonOptions);
+        var sellerLead = await sellerCreateResp.Content.ReadFromJsonAsync<LeadResponse>(JsonOptions);
         Assert.NotNull(sellerLead);
         Assert.Null(sellerLead!.MiddleName);
 
-        var sellerEditResp = await agentClient.PutAsJsonAsync($"{LeadsBasePath}/{sellerLead.LeadId}", new LeadEndpoints.UpdateLeadRequest
+        var sellerEditResp = await agentClient.PutAsJsonAsync($"{LeadsBasePath}/{sellerLead.LeadId}", new UpdateLeadRequest
         {
             LeadCode = sellerLead.LeadCode,
             LeadType = LeadTypes.Seller,
@@ -191,27 +192,27 @@ public sealed class MiddleNameIntegrationTests
             Status = LeadStatuses.Qualified,
         });
         Assert.Equal(HttpStatusCode.OK, sellerEditResp.StatusCode);
-        var updatedSeller = await sellerEditResp.Content.ReadFromJsonAsync<LeadEndpoints.LeadResponse>(JsonOptions);
+        var updatedSeller = await sellerEditResp.Content.ReadFromJsonAsync<LeadResponse>(JsonOptions);
         Assert.Equal("Bautista", updatedSeller!.MiddleName);
 
         // 3. Convert both Leads to Customers and verify MiddleName is preserved on Customer responses & DB
         var buyerConvert = await agentClient.PostAsync($"{LeadsBasePath}/{buyerLead.LeadId}/convert", content: null);
         Assert.Equal(HttpStatusCode.Created, buyerConvert.StatusCode);
-        var buyerCustomer = await buyerConvert.Content.ReadFromJsonAsync<CustomerEndpoints.CustomerResponse>(JsonOptions);
+        var buyerCustomer = await buyerConvert.Content.ReadFromJsonAsync<CustomerResponse>(JsonOptions);
         Assert.Equal("Villanueva", buyerCustomer!.MiddleName);
 
         var sellerConvert = await agentClient.PostAsync($"{LeadsBasePath}/{sellerLead.LeadId}/convert", content: null);
         Assert.Equal(HttpStatusCode.Created, sellerConvert.StatusCode);
-        var sellerCustomer = await sellerConvert.Content.ReadFromJsonAsync<CustomerEndpoints.CustomerResponse>(JsonOptions);
+        var sellerCustomer = await sellerConvert.Content.ReadFromJsonAsync<CustomerResponse>(JsonOptions);
         Assert.Equal("Bautista", sellerCustomer!.MiddleName);
 
         // Search Customers by MiddleName and by "First Last"
-        var custByMiddle = await agentClient.GetFromJsonAsync<CustomerEndpoints.PaginatedCustomersResponse>(
+        var custByMiddle = await agentClient.GetFromJsonAsync<PaginatedCustomersResponse>(
             $"{CustomersBasePath}?search=Villanueva",
             JsonOptions);
         Assert.Contains(custByMiddle!.Items, c => c.CustomerId == buyerCustomer.CustomerId);
 
-        var custByFirstLast = await agentClient.GetFromJsonAsync<CustomerEndpoints.PaginatedCustomersResponse>(
+        var custByFirstLast = await agentClient.GetFromJsonAsync<PaginatedCustomersResponse>(
             $"{CustomersBasePath}?search={Uri.EscapeDataString("Marco Tolentino")}",
             JsonOptions);
         Assert.Contains(custByFirstLast!.Items, c => c.CustomerId == sellerCustomer.CustomerId);
@@ -235,7 +236,7 @@ public sealed class MiddleNameIntegrationTests
         tenantDb.Leads.Add(legacyLead);
         await tenantDb.SaveChangesAsync();
 
-        var fetchedLegacy = await agentClient.GetFromJsonAsync<LeadEndpoints.LeadResponse>($"{LeadsBasePath}/{legacyLead.LeadId}", JsonOptions);
+        var fetchedLegacy = await agentClient.GetFromJsonAsync<LeadResponse>($"{LeadsBasePath}/{legacyLead.LeadId}", JsonOptions);
         Assert.NotNull(fetchedLegacy);
         Assert.Null(fetchedLegacy!.MiddleName);
     }

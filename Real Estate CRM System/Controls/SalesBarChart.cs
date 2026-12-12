@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Models;
 using RealEstate.desktop.Styling;
 
@@ -262,11 +261,12 @@ public sealed class SalesBarChart : Control
         string topTick = rawMax > 0m ? Formatters.CompactCurrency(scaleMax) : Formatters.Currency(0m);
         string midTick = rawMax > 0m ? Formatters.CompactCurrency(scaleMax * 0.5m) : string.Empty;
         string zeroTick = Formatters.Currency(0m);
+        int topTickW = TextDraw.Measure(g, topTick, micro).Width;
+        int midTickW = string.IsNullOrEmpty(midTick) ? 0 : TextDraw.Measure(g, midTick, micro).Width;
+        int zeroTickW = TextDraw.Measure(g, zeroTick, micro).Width;
         int yAxisW = Math.Max(
             this.Px(46),
-            Math.Max(
-                TextDraw.Measure(g, topTick, micro).Width,
-                TextDraw.Measure(g, zeroTick, micro).Width) + this.Px(8));
+            Math.Max(topTickW, Math.Max(midTickW, zeroTickW)) + this.Px(10));
 
         int plotLeft = yAxisW + this.Px(4);
         int plotRight = Width - this.Px(2);
@@ -309,6 +309,8 @@ public sealed class SalesBarChart : Control
         }
 
         bool denseLabels = _data.Count > 8 || slot < this.Px(46);
+        int lastTopValRight = int.MinValue;
+        int lastXLabelRight = int.MinValue;
 
         for (int i = 0; i < _data.Count; i++)
         {
@@ -360,36 +362,45 @@ public sealed class SalesBarChart : Control
                 }
             }
 
-            bool showTopValue = !denseLabels || isCurrent || selected || hovered || i == peakIndex;
+            bool priorityTopValue = isCurrent || selected || hovered || i == peakIndex;
+            bool showTopValue = !denseLabels || priorityTopValue;
             if (showTopValue)
             {
                 string barValText = Formatters.CompactCurrency(point.Amount);
                 var valFont = isCurrent || selected ? smallSemibold : micro;
-                int valW = Math.Max(slotWidth + this.Px(12), TextDraw.Measure(g, barValText, valFont).Width + this.Px(6));
+                int valW = Math.Min(plotWidth, Math.Max(slotWidth + this.Px(8), TextDraw.Measure(g, barValText, valFont).Width + this.Px(6)));
                 int valX = Math.Clamp(slotLeft + (slotWidth - valW) / 2, plotLeft, Math.Max(plotLeft, plotRight - valW));
-                int valY = Math.Max(top - this.Px(20), bottom - barHeight - this.Px(19));
-                TextDraw.Draw(
-                    g,
-                    barValText,
-                    valFont,
-                    new Rectangle(valX, valY, valW, this.Px(16)),
-                    isCurrent || selected ? Theme.BrandNavy : Theme.TextSecondary,
-                    TextDraw.CenterMiddle);
+                if (priorityTopValue || valX >= lastTopValRight + this.Px(4))
+                {
+                    int valY = Math.Max(top - this.Px(20), bottom - barHeight - this.Px(19));
+                    TextDraw.Draw(
+                        g,
+                        barValText,
+                        valFont,
+                        new Rectangle(valX, valY, valW, this.Px(16)),
+                        isCurrent || selected ? Theme.BrandNavy : Theme.TextSecondary,
+                        TextDraw.CenterMiddleEllipsis);
+                    lastTopValRight = valX + valW;
+                }
             }
 
             string xLabel = isCurrent && point.IsMonthToDate && slotWidth >= this.Px(64)
                 ? $"{Formatters.MonthShort(point.Month)} (MTD)"
                 : Formatters.MonthShort(point.Month);
             var labelFont = isCurrent || selected ? smallSemibold : small;
-            int labelWidth = TextDraw.Measure(g, xLabel, labelFont).Width + this.Px(4);
+            int labelWidth = Math.Min(plotWidth, TextDraw.Measure(g, xLabel, labelFont).Width + this.Px(4));
             int labelLeft = Math.Clamp(slotLeft + (slotWidth - labelWidth) / 2, plotLeft, Math.Max(plotLeft, Width - labelWidth));
-            TextDraw.Draw(
-                g,
-                xLabel,
-                labelFont,
-                new Rectangle(labelLeft, bottom + this.Px(5), labelWidth, this.Px(18)),
-                isCurrent || selected ? Theme.BrandNavy : Theme.TextSecondary,
-                TextDraw.CenterMiddle);
+            if (isCurrent || labelLeft >= lastXLabelRight + this.Px(4))
+            {
+                TextDraw.Draw(
+                    g,
+                    xLabel,
+                    labelFont,
+                    new Rectangle(labelLeft, bottom + this.Px(5), labelWidth, this.Px(18)),
+                    isCurrent || selected ? Theme.BrandNavy : Theme.TextSecondary,
+                    TextDraw.CenterMiddleEllipsis);
+                lastXLabelRight = labelLeft + labelWidth;
+            }
         }
 
         if (_hoverIndex >= 0 && _hoverIndex < _data.Count)
@@ -430,6 +441,6 @@ public sealed class SalesBarChart : Control
             g.DrawPath(pen, path);
         }
 
-        TextDraw.Draw(g, text, font, bounds, Theme.TextPrimary, TextDraw.CenterMiddle);
+        TextDraw.Draw(g, text, font, bounds, Theme.TextPrimary, TextDraw.CenterMiddleEllipsis);
     }
 }

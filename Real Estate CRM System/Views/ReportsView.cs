@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Text;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
 using RealEstate.desktop.Models;
@@ -10,22 +10,12 @@ using RealEstate.desktop.Styling;
 namespace RealEstate.desktop.Views;
 
 /// <summary>
-/// Role-aware Reports &amp; Business Intelligence workspace backed by RealEstate.api (/reports/*).
+/// Role-aware Reports &amp; Business Intelligence workspace backed by <see cref="ReportsController"/> (/reports/*).
 /// Displays live database-derived KPIs, monthly trends, horizontal distribution charts,
 /// Agent performance scorecards, and exportable detail tables scoped to the authenticated company and role.
 /// </summary>
 public sealed class ReportsView : UserControl, IScrollHost
 {
-    public enum ReportSection
-    {
-        Overview,
-        Properties,
-        LeadsCustomers,
-        Sales,
-        AgentPerformance,
-        Activity,
-    }
-
     private enum BannerKind
     {
         Info,
@@ -33,12 +23,7 @@ public sealed class ReportsView : UserControl, IScrollHost
         Error,
     }
 
-    private sealed record DropdownOption(string Label, string? Value)
-    {
-        public override string ToString() => Label;
-    }
-
-    private readonly CrmApiClient _api;
+    private readonly ReportsController _controller;
     private readonly CancellationTokenSource _viewCts = new();
     private CancellationTokenSource? _loadCts;
     private CancellationTokenSource? _retentionCts;
@@ -118,17 +103,6 @@ public sealed class ReportsView : UserControl, IScrollHost
     private readonly DataGridView _grid = new();
     private readonly Label _lblTableEmpty = new();
 
-    private List<AgentDirectoryItemDto> _agents = [];
-    private readonly HashSet<string> _discoveredPropertyTypes = new(StringComparer.OrdinalIgnoreCase);
-    private readonly AppliedReportFilterTracker _appliedFilters = new();
-    private ReportsOverviewDto? _overview;
-    private PropertyInventoryReportDto? _propertiesReport;
-    private LeadsCustomersReportDto? _leadsReport;
-    private SalesPerformanceReportDto? _salesReport;
-    private AgentPerformanceReportDto? _agentPerfReport;
-    private ActivityReportDto? _activityReport;
-
-    private ReportSection _activeSection = ReportSection.Overview;
     private ReportGraphId _trendGraphId = ReportGraphId.MonthlyWonRevenueTrend;
     private ReportGraphId _primaryGraphId = ReportGraphId.SalesPipelineByStage;
     private ReportGraphId _secondaryGraphId = ReportGraphId.PropertyInventoryByListingStatus;
@@ -140,14 +114,23 @@ public sealed class ReportsView : UserControl, IScrollHost
     private bool _isInitialized;
     private bool _layingOutCanvas;
     private int _scrollOffset;
-    private DateOnly? _appliedCustomRetentionStart;
-    private DateOnly? _appliedCustomRetentionEnd;
 
-    private bool IsAdmin => _api.Session.IsAdmin;
+    private ReportSection _activeSection
+    {
+        get => _controller.ActiveSection;
+        set => _controller.ActiveSection = value;
+    }
+
+    private bool IsAdmin => _controller.IsAdmin;
 
     public ReportsView(CrmApiClient api)
+        : this(new ReportsController(api))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public ReportsView(ReportsController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         SuspendLayout();
         try
@@ -207,11 +190,11 @@ public sealed class ReportsView : UserControl, IScrollHost
             _cmbDatePreset = CreateFilterDropdown();
             _cmbDatePreset.Items.AddRange(
             [
-                new DropdownOption("All Time", "all"),
-                new DropdownOption("Last 30 Days", "30d"),
-                new DropdownOption("Last 90 Days", "90d"),
-                new DropdownOption("Year to Date", "ytd"),
-                new DropdownOption("Custom Range", "custom"),
+                new ReportFilterOption("All Time", "all"),
+                new ReportFilterOption("Last 30 Days", "30d"),
+                new ReportFilterOption("Last 90 Days", "90d"),
+                new ReportFilterOption("Year to Date", "ytd"),
+                new ReportFilterOption("Custom Range", "custom"),
             ]);
             _cmbDatePreset.SelectedIndex = 0;
             _cmbDatePreset.SelectedIndexChanged += async (_, _) =>
@@ -283,6 +266,8 @@ public sealed class ReportsView : UserControl, IScrollHost
             _lblGeneratedAt = new Label
             {
                 AutoSize = false,
+                AutoEllipsis = true,
+                UseMnemonic = false,
                 BackColor = Theme.White,
                 ForeColor = Theme.TextSecondary,
                 TextAlign = ContentAlignment.MiddleLeft,
@@ -353,11 +338,11 @@ public sealed class ReportsView : UserControl, IScrollHost
             _cmbRetentionPeriod = CreateFilterDropdown();
             _cmbRetentionPeriod.Items.AddRange(
             [
-                new DropdownOption("Last 30 Days", "30d"),
-                new DropdownOption("Last 90 Days", "90d"),
-                new DropdownOption("Last 6 Months", "6m"),
-                new DropdownOption("Last 1 Year", "1y"),
-                new DropdownOption("Custom Date Range", "custom"),
+                new ReportFilterOption("Last 30 Days", "30d"),
+                new ReportFilterOption("Last 90 Days", "90d"),
+                new ReportFilterOption("Last 6 Months", "6m"),
+                new ReportFilterOption("Last 1 Year", "1y"),
+                new ReportFilterOption("Custom Date Range", "custom"),
             ]);
             _cmbRetentionPeriod.SelectedIndex = 1; // Default: Last 90 Days
             _cmbRetentionPeriod.SelectedIndexChanged += async (_, _) =>
@@ -637,12 +622,17 @@ public sealed class ReportsView : UserControl, IScrollHost
         _sectionStrip.Controls.Add(btn);
     }
 
-    private static ComboBox CreateFilterDropdown() => new()
+    private ComboBox CreateFilterDropdown()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
-        BackColor = Theme.White,
-        ForeColor = Theme.TextPrimary,
-    };
+        var combo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Theme.White,
+            ForeColor = Theme.TextPrimary,
+        };
+        GridStyler.ConfigureAutoDropDownWidth(combo, this);
+        return combo;
+    }
 
     private void UpdateSectionButtonStyles()
     {
@@ -666,7 +656,7 @@ public sealed class ReportsView : UserControl, IScrollHost
             switch (_activeSection)
             {
                 case ReportSection.Properties:
-                    _cmbDetailFilter1.Items.Add(new DropdownOption("All Listing Statuses", null));
+                    _cmbDetailFilter1.Items.Add(new ReportFilterOption("All Listing Statuses", null));
                     string[] listingStatuses = IsAdmin
                         ?
                         [
@@ -685,7 +675,7 @@ public sealed class ReportsView : UserControl, IScrollHost
 
                     foreach (var s in listingStatuses)
                     {
-                        _cmbDetailFilter1.Items.Add(new DropdownOption(FormatEnumLabel(s), s));
+                        _cmbDetailFilter1.Items.Add(new ReportFilterOption(FormatEnumLabel(s), s));
                     }
                     _cmbDetailFilter1.SelectedIndex = 0;
                     _cmbDetailFilter1.Visible = true;
@@ -695,28 +685,28 @@ public sealed class ReportsView : UserControl, IScrollHost
                     break;
 
                 case ReportSection.LeadsCustomers:
-                    _cmbDetailFilter1.Items.Add(new DropdownOption("All Lead Types", null));
+                    _cmbDetailFilter1.Items.Add(new ReportFilterOption("All Lead Types", null));
                     foreach (var t in LeadTypes.All)
                     {
-                        _cmbDetailFilter1.Items.Add(new DropdownOption(t, t));
+                        _cmbDetailFilter1.Items.Add(new ReportFilterOption(t, t));
                     }
                     _cmbDetailFilter1.SelectedIndex = 0;
                     _cmbDetailFilter1.Visible = true;
 
-                    _cmbDetailFilter2.Items.Add(new DropdownOption("All Lead Statuses", null));
+                    _cmbDetailFilter2.Items.Add(new ReportFilterOption("All Lead Statuses", null));
                     foreach (var st in LeadStatuses.All)
                     {
-                        _cmbDetailFilter2.Items.Add(new DropdownOption(st, st));
+                        _cmbDetailFilter2.Items.Add(new ReportFilterOption(st, st));
                     }
                     _cmbDetailFilter2.SelectedIndex = 0;
                     _cmbDetailFilter2.Visible = true;
                     break;
 
                 case ReportSection.Sales:
-                    _cmbDetailFilter1.Items.Add(new DropdownOption("All Pipeline Stages", null));
+                    _cmbDetailFilter1.Items.Add(new ReportFilterOption("All Pipeline Stages", null));
                     foreach (var st in SalesOpportunityStages.All)
                     {
-                        _cmbDetailFilter1.Items.Add(new DropdownOption(FormatEnumLabel(st), st));
+                        _cmbDetailFilter1.Items.Add(new ReportFilterOption(FormatEnumLabel(st), st));
                     }
                     _cmbDetailFilter1.SelectedIndex = 0;
                     _cmbDetailFilter1.Visible = true;
@@ -724,18 +714,18 @@ public sealed class ReportsView : UserControl, IScrollHost
                     break;
 
                 case ReportSection.Activity:
-                    _cmbDetailFilter1.Items.Add(new DropdownOption("All Follow-Up Statuses", null));
+                    _cmbDetailFilter1.Items.Add(new ReportFilterOption("All Follow-Up Statuses", null));
                     foreach (var st in FollowUpStatuses.All)
                     {
-                        _cmbDetailFilter1.Items.Add(new DropdownOption(st, st));
+                        _cmbDetailFilter1.Items.Add(new ReportFilterOption(st, st));
                     }
                     _cmbDetailFilter1.SelectedIndex = 0;
                     _cmbDetailFilter1.Visible = true;
 
-                    _cmbDetailFilter2.Items.Add(new DropdownOption("All Viewing Statuses", null));
+                    _cmbDetailFilter2.Items.Add(new ReportFilterOption("All Viewing Statuses", null));
                     foreach (var st in ViewingAppointmentStatuses.All)
                     {
-                        _cmbDetailFilter2.Items.Add(new DropdownOption(FormatEnumLabel(st), st));
+                        _cmbDetailFilter2.Items.Add(new ReportFilterOption(FormatEnumLabel(st), st));
                     }
                     _cmbDetailFilter2.SelectedIndex = 0;
                     _cmbDetailFilter2.Visible = true;
@@ -755,7 +745,7 @@ public sealed class ReportsView : UserControl, IScrollHost
 
     private void ApplyDatePresetSelection()
     {
-        var preset = (_cmbDatePreset.SelectedItem as DropdownOption)?.Value ?? "all";
+        var preset = (_cmbDatePreset.SelectedItem as ReportFilterOption)?.Value ?? "all";
         var utcToday = DateTime.UtcNow.Date;
         _isSyncingFilters = true;
         try
@@ -803,7 +793,7 @@ public sealed class ReportsView : UserControl, IScrollHost
         {
             for (int i = 0; i < _cmbDatePreset.Items.Count; i++)
             {
-                if (_cmbDatePreset.Items[i] is DropdownOption opt && opt.Value == "custom")
+                if (_cmbDatePreset.Items[i] is ReportFilterOption opt && opt.Value == "custom")
                 {
                     _cmbDatePreset.SelectedIndex = i;
                     break;
@@ -818,7 +808,7 @@ public sealed class ReportsView : UserControl, IScrollHost
 
     private (DateOnly? DateFrom, DateOnly? DateTo) GetEffectiveDateRange()
     {
-        var preset = (_cmbDatePreset.SelectedItem as DropdownOption)?.Value ?? "all";
+        var preset = (_cmbDatePreset.SelectedItem as ReportFilterOption)?.Value ?? "all";
         if (preset == "all")
         {
             return (null, null);
@@ -850,39 +840,28 @@ public sealed class ReportsView : UserControl, IScrollHost
             return;
         }
 
-        try
+        var result = await _controller.LoadAgentDirectoryAsync(_viewCts.Token);
+        if (IsDisposed || result.WasCanceled || !result.Succeeded)
         {
-            var agents = await _api.GetAgentsAsync(includeInactive: true, search: null, _viewCts.Token);
-            if (IsDisposed) return;
+            return;
+        }
 
-            _agents = agents;
-            PopulateAgentFilterOptions();
-        }
-        catch (OperationCanceledException) when (_viewCts.IsCancellationRequested)
-        {
-            // Disposed.
-        }
-        catch
-        {
-            // Agent dropdown stays with All Agents if directory fails.
-        }
+        PopulateAgentFilterOptions();
     }
 
     private void PopulateAgentFilterOptions()
     {
         if (_cmbAgentFilter is null) return;
 
-        var prev = _cmbAgentFilter.SelectedItem as DropdownOption;
+        var prev = _cmbAgentFilter.SelectedItem as ReportFilterOption;
+        var options = _controller.GetAgentFilterOptions();
         _isSyncingFilters = true;
         try
         {
             _cmbAgentFilter.Items.Clear();
-            _cmbAgentFilter.Items.Add(new DropdownOption("All Company Agents", null));
-            foreach (var agent in _agents)
+            foreach (var option in options)
             {
-                string label = LeadDialogHelper.FormatAgentNameAndEmail(agent);
-                if (!agent.IsActive) label = $"{label} (Inactive)";
-                _cmbAgentFilter.Items.Add(new DropdownOption(label, agent.Id));
+                _cmbAgentFilter.Items.Add(option);
             }
 
             int idx = 0;
@@ -890,7 +869,7 @@ public sealed class ReportsView : UserControl, IScrollHost
             {
                 for (int i = 0; i < _cmbAgentFilter.Items.Count; i++)
                 {
-                    if (_cmbAgentFilter.Items[i] is DropdownOption opt &&
+                    if (_cmbAgentFilter.Items[i] is ReportFilterOption opt &&
                         string.Equals(opt.Value, prev.Value, StringComparison.Ordinal))
                     {
                         idx = i;
@@ -907,52 +886,18 @@ public sealed class ReportsView : UserControl, IScrollHost
         }
     }
 
-    private void MergeDiscoveredPropertyTypes(IEnumerable<ReportCategoryMetricDto>? items)
-    {
-        if (items is null) return;
-
-        bool added = false;
-        foreach (var item in items)
-        {
-            string? key = item.Key?.Trim();
-            if (string.IsNullOrWhiteSpace(key) ||
-                string.Equals(key, "Unspecified", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            if (_discoveredPropertyTypes.Add(key))
-            {
-                added = true;
-            }
-        }
-
-        if (added && _activeSection == ReportSection.Properties)
-        {
-            PopulatePropertyTypeFilterOptions(preserveSelection: true);
-        }
-    }
-
     private void PopulatePropertyTypeFilterOptions(bool preserveSelection)
     {
-        var prev = preserveSelection ? _cmbDetailFilter2.SelectedItem as DropdownOption : null;
+        var prev = preserveSelection ? _cmbDetailFilter2.SelectedItem as ReportFilterOption : null;
+        var options = _controller.GetPropertyTypeFilterOptions(PropertyEditorDialog.PropertyTypeSuggestions);
         bool wasSyncing = _isSyncingFilters;
         _isSyncingFilters = true;
         try
         {
             _cmbDetailFilter2.Items.Clear();
-            _cmbDetailFilter2.Items.Add(new DropdownOption("All Property Types", null));
-
-            var propertyTypes = PropertyEditorDialog.PropertyTypeSuggestions
-                .Concat(_discoveredPropertyTypes)
-                .Where(t => !string.IsNullOrWhiteSpace(t))
-                .Select(t => t.Trim())
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .OrderBy(t => t, StringComparer.OrdinalIgnoreCase);
-
-            foreach (var propertyType in propertyTypes)
+            foreach (var option in options)
             {
-                _cmbDetailFilter2.Items.Add(new DropdownOption(propertyType, propertyType));
+                _cmbDetailFilter2.Items.Add(option);
             }
 
             int idx = 0;
@@ -960,7 +905,7 @@ public sealed class ReportsView : UserControl, IScrollHost
             {
                 for (int i = 0; i < _cmbDetailFilter2.Items.Count; i++)
                 {
-                    if (_cmbDetailFilter2.Items[i] is DropdownOption opt &&
+                    if (_cmbDetailFilter2.Items[i] is ReportFilterOption opt &&
                         string.Equals(opt.Value, prev.Value, StringComparison.OrdinalIgnoreCase))
                     {
                         idx = i;
@@ -979,12 +924,12 @@ public sealed class ReportsView : UserControl, IScrollHost
 
     public async Task LoadReportsAsync()
     {
-        if (IsDisposed || !_api.Session.IsAuthenticated)
+        if (IsDisposed || !_controller.IsAuthenticated)
         {
             return;
         }
 
-        if (!_api.Session.ActiveCompanyDatabaseId.HasValue)
+        if (!_controller.ActiveCompanyDatabaseId.HasValue)
         {
             ClearActiveSectionCache();
             ApplyUnavailableView();
@@ -1013,127 +958,51 @@ public sealed class ReportsView : UserControl, IScrollHost
         ShowBanner("Generating live business intelligence report...", BannerKind.Info, showRetry: false);
 
         ReportSection targetSection = _activeSection;
-        string sectionKey = targetSection.ToString();
         AppliedReportFilterSnapshot pendingSnapshot = CaptureCurrentFilterSnapshot(targetSection);
-        long loadRequestId = _appliedFilters.BeginLoad(sectionKey);
 
         try
         {
             UpdateSubtitle();
-            var (retentionDateFrom, retentionDateTo) = GetEffectiveRetentionDateRange(dateFrom, dateTo);
-            var query = new ReportQuery
-            {
-                DateFrom = dateFrom,
-                DateTo = dateTo,
-                RetentionDateFrom = retentionDateFrom,
-                RetentionDateTo = retentionDateTo,
-                AssignedAgentUserId = IsAdmin ? (_cmbAgentFilter?.SelectedItem as DropdownOption)?.Value : null,
-            };
+            var request = new ReportSectionLoadRequest(
+                Section: targetSection,
+                DateFrom: dateFrom,
+                DateTo: dateTo,
+                RetentionPreset: GetSelectedRetentionPreset(),
+                AssignedAgentUserId: IsAdmin ? (_cmbAgentFilter?.SelectedItem as ReportFilterOption)?.Value : null,
+                DetailFilter1Value: (_cmbDetailFilter1.SelectedItem as ReportFilterOption)?.Value,
+                DetailFilter2Value: (_cmbDetailFilter2.SelectedItem as ReportFilterOption)?.Value,
+                FilterSnapshot: pendingSnapshot);
 
-            PropertyInventoryReportDto? loadedProperties = null;
-            LeadsCustomersReportDto? loadedLeads = null;
-            SalesPerformanceReportDto? loadedSales = null;
-            AgentPerformanceReportDto? loadedAgents = null;
-            ActivityReportDto? loadedActivity = null;
-            ReportsOverviewDto? loadedOverview = null;
-
-            switch (targetSection)
-            {
-                case ReportSection.Properties:
-                    query.ListingStatus = (_cmbDetailFilter1.SelectedItem as DropdownOption)?.Value;
-                    query.PropertyType = (_cmbDetailFilter2.SelectedItem as DropdownOption)?.Value;
-                    loadedProperties = await _api.GetPropertyInventoryReportAsync(query, cts.Token);
-                    break;
-
-                case ReportSection.LeadsCustomers:
-                    query.LeadType = (_cmbDetailFilter1.SelectedItem as DropdownOption)?.Value;
-                    query.LeadStatus = (_cmbDetailFilter2.SelectedItem as DropdownOption)?.Value;
-                    loadedLeads = await _api.GetLeadsCustomersReportAsync(query, cts.Token);
-                    break;
-
-                case ReportSection.Sales:
-                    query.Stage = (_cmbDetailFilter1.SelectedItem as DropdownOption)?.Value;
-                    loadedSales = await _api.GetSalesPerformanceReportAsync(query, cts.Token);
-                    break;
-
-                case ReportSection.AgentPerformance:
-                    loadedAgents = await _api.GetAgentPerformanceReportAsync(query, cts.Token);
-                    break;
-
-                case ReportSection.Activity:
-                    query.FollowUpStatus = (_cmbDetailFilter1.SelectedItem as DropdownOption)?.Value;
-                    query.AppointmentStatus = (_cmbDetailFilter2.SelectedItem as DropdownOption)?.Value;
-                    loadedActivity = await _api.GetActivityReportAsync(query, cts.Token);
-                    break;
-
-                default:
-                    loadedOverview = await _api.GetReportsOverviewAsync(query, cts.Token);
-                    break;
-            }
-
-            if (IsDisposed || cts.IsCancellationRequested)
-            {
-                _appliedFilters.CancelLoad(sectionKey, loadRequestId);
-                return;
-            }
-
-            if (!_appliedFilters.CommitLoad(sectionKey, loadRequestId, pendingSnapshot))
+            var result = await _controller.LoadSectionAsync(request, cts.Token);
+            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
-            switch (targetSection)
+            if (result.IsValidationError)
             {
-                case ReportSection.Properties:
-                    _propertiesReport = loadedProperties;
-                    if (loadedProperties is not null) MergeDiscoveredPropertyTypes(loadedProperties.ByPropertyType);
-                    break;
-                case ReportSection.LeadsCustomers:
-                    _leadsReport = loadedLeads;
-                    break;
-                case ReportSection.Sales:
-                    _salesReport = loadedSales;
-                    break;
-                case ReportSection.AgentPerformance:
-                    _agentPerfReport = loadedAgents;
-                    break;
-                case ReportSection.Activity:
-                    _activityReport = loadedActivity;
-                    break;
-                default:
-                    _overview = loadedOverview;
-                    if (loadedOverview is not null) MergeDiscoveredPropertyTypes(loadedOverview.PropertyInventory.ByPropertyType);
-                    break;
+                ShowBanner(result.ErrorMessage ?? "The 'From' date cannot be after the 'To' date.", BannerKind.Error, showRetry: false);
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                ApplyUnavailableView();
+                ShowBanner(
+                    result.ErrorMessage ?? "Unable to load the report right now. Please try again.",
+                    BannerKind.Error,
+                    showRetry: true);
+                return;
+            }
+
+            if (result.PropertyTypesChanged && _activeSection == ReportSection.Properties)
+            {
+                PopulatePropertyTypeFilterOptions(preserveSelection: true);
             }
 
             HideBanner();
             RenderActiveSection();
             LayoutCanvas();
-        }
-        catch (OperationCanceledException) when (cts.IsCancellationRequested)
-        {
-            _appliedFilters.CancelLoad(sectionKey, loadRequestId);
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated) return;
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _appliedFilters.FailLoad(sectionKey, loadRequestId);
-                ClearActiveSectionCache();
-                ApplyUnavailableView();
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: true);
-            }
-        }
-        catch (Exception)
-        {
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _appliedFilters.FailLoad(sectionKey, loadRequestId);
-                ClearActiveSectionCache();
-                ApplyUnavailableView();
-                ShowBanner("Unable to load the report right now. Please try again.", BannerKind.Error, showRetry: true);
-            }
         }
         finally
         {
@@ -1150,28 +1019,7 @@ public sealed class ReportsView : UserControl, IScrollHost
 
     private void ClearActiveSectionCache()
     {
-        _appliedFilters.ClearSection(_activeSection.ToString());
-        switch (_activeSection)
-        {
-            case ReportSection.Properties:
-                _propertiesReport = null;
-                break;
-            case ReportSection.LeadsCustomers:
-                _leadsReport = null;
-                break;
-            case ReportSection.Sales:
-                _salesReport = null;
-                break;
-            case ReportSection.AgentPerformance:
-                _agentPerfReport = null;
-                break;
-            case ReportSection.Activity:
-                _activityReport = null;
-                break;
-            default:
-                _overview = null;
-                break;
-        }
+        _controller.ClearSectionCache(_activeSection);
     }
 
     private void ApplyPlaceholderView() => ApplyStatusView(
@@ -1213,9 +1061,9 @@ public sealed class ReportsView : UserControl, IScrollHost
         {
             var preset = GetSelectedRetentionPreset();
             string pendingPeriod = preset == RetentionPeriodPreset.Custom &&
-                                   _appliedCustomRetentionStart.HasValue &&
-                                   _appliedCustomRetentionEnd.HasValue
-                ? $"{_appliedCustomRetentionStart.Value:MMM d, yyyy} \u2013 {_appliedCustomRetentionEnd.Value:MMM d, yyyy}"
+                                   _controller.AppliedCustomRetentionStart.HasValue &&
+                                   _controller.AppliedCustomRetentionEnd.HasValue
+                ? $"{_controller.AppliedCustomRetentionStart.Value:MMM d, yyyy} \u2013 {_controller.AppliedCustomRetentionEnd.Value:MMM d, yyyy}"
                 : preset switch
                 {
                     RetentionPeriodPreset.Last30Days => "Last 30 Days",
@@ -1275,28 +1123,28 @@ public sealed class ReportsView : UserControl, IScrollHost
 
         switch (_activeSection)
         {
-            case ReportSection.Properties when _propertiesReport is not null:
-                RenderPropertiesSection(_propertiesReport);
+            case ReportSection.Properties when _controller.PropertiesReport is not null:
+                RenderPropertiesSection(_controller.PropertiesReport);
                 break;
 
-            case ReportSection.LeadsCustomers when _leadsReport is not null:
-                RenderLeadsSection(_leadsReport);
+            case ReportSection.LeadsCustomers when _controller.LeadsReport is not null:
+                RenderLeadsSection(_controller.LeadsReport);
                 break;
 
-            case ReportSection.Sales when _salesReport is not null:
-                RenderSalesSection(_salesReport);
+            case ReportSection.Sales when _controller.SalesReport is not null:
+                RenderSalesSection(_controller.SalesReport);
                 break;
 
-            case ReportSection.AgentPerformance when _agentPerfReport is not null:
-                RenderAgentPerformanceSection(_agentPerfReport);
+            case ReportSection.AgentPerformance when _controller.AgentPerfReport is not null:
+                RenderAgentPerformanceSection(_controller.AgentPerfReport);
                 break;
 
-            case ReportSection.Activity when _activityReport is not null:
-                RenderActivitySection(_activityReport);
+            case ReportSection.Activity when _controller.ActivityReport is not null:
+                RenderActivitySection(_controller.ActivityReport);
                 break;
 
-            case ReportSection.Overview when _overview is not null:
-                RenderOverviewSection(_overview);
+            case ReportSection.Overview when _controller.Overview is not null:
+                RenderOverviewSection(_controller.Overview);
                 break;
         }
     }
@@ -1778,17 +1626,17 @@ public sealed class ReportsView : UserControl, IScrollHost
     {
         var specs = new GridColumnSpec[]
         {
-            new("AgentName", 160, 150f),
-            new("ActiveLeads", 82, 74f),
-            new("Converted", 86, 78f),
-            new("ConvRate", 86, 78f),
-            new("OpenOpps", 80, 74f),
-            new("WonOpps", 76, 70f),
-            new("WinRate", 84, 76f),
-            new("WonValue", 124, 114f),
-            new("Payments", 124, 114f),
-            new("CompletedFollowUps", 84, 76f),
-            new("CompletedViewings", 84, 76f),
+            new("AgentName", 176, 154f),
+            new("ActiveLeads", 94, 78f),
+            new("Converted", 98, 82f),
+            new("ConvRate", 96, 82f),
+            new("OpenOpps", 104, 86f),
+            new("WonOpps", 102, 84f),
+            new("WinRate", 94, 78f),
+            new("WonValue", 142, 122f),
+            new("Payments", 142, 122f),
+            new("CompletedFollowUps", 112, 92f),
+            new("CompletedViewings", 112, 92f),
         };
 
         ConfigureGrid(specs,
@@ -1930,42 +1778,8 @@ public sealed class ReportsView : UserControl, IScrollHost
 
     private RetentionPeriodPreset GetSelectedRetentionPreset()
     {
-        var key = (_cmbRetentionPeriod.SelectedItem as DropdownOption)?.Value;
+        var key = (_cmbRetentionPeriod.SelectedItem as ReportFilterOption)?.Value;
         return RetentionPeriodHelper.ParsePresetKey(key);
-    }
-
-    private (DateOnly? RetentionDateFrom, DateOnly? RetentionDateTo) GetEffectiveRetentionDateRange(
-        DateOnly? globalDateFrom,
-        DateOnly? globalDateTo)
-    {
-        var preset = GetSelectedRetentionPreset();
-        if (preset == RetentionPeriodPreset.Custom)
-        {
-            if (_appliedCustomRetentionStart.HasValue && _appliedCustomRetentionEnd.HasValue)
-            {
-                return (_appliedCustomRetentionStart.Value, _appliedCustomRetentionEnd.Value);
-            }
-
-            if (globalDateFrom.HasValue || globalDateTo.HasValue)
-            {
-                var fallback = RetentionPeriodHelper.ResolvePresetRange(
-                    RetentionPeriodPreset.Last90Days,
-                    RetentionPeriodHelper.GetReportingToday());
-                return (fallback.DateFrom, fallback.DateTo);
-            }
-
-            return (null, null);
-        }
-
-        if (preset == RetentionPeriodPreset.Last90Days && !globalDateFrom.HasValue && !globalDateTo.HasValue)
-        {
-            return (null, null);
-        }
-
-        var resolved = RetentionPeriodHelper.ResolvePresetRange(
-            preset,
-            RetentionPeriodHelper.GetReportingToday());
-        return (resolved.DateFrom, resolved.DateTo);
     }
 
     private async Task HandleRetentionPresetChangedAsync()
@@ -1980,8 +1794,7 @@ public sealed class ReportsView : UserControl, IScrollHost
             return;
         }
 
-        _appliedCustomRetentionStart = null;
-        _appliedCustomRetentionEnd = null;
+        _controller.ClearCustomRetentionRange();
         var resolved = RetentionPeriodHelper.ResolvePresetRange(preset, RetentionPeriodHelper.GetReportingToday());
         if (resolved.DateFrom.HasValue && resolved.DateTo.HasValue)
         {
@@ -2011,10 +1824,7 @@ public sealed class ReportsView : UserControl, IScrollHost
 
         var start = DateOnly.FromDateTime(_dtpRetentionStart.Value.Date);
         var end = DateOnly.FromDateTime(_dtpRetentionEnd.Value.Date);
-        var validation = RetentionPeriodHelper.ValidateCustomRange(
-            start,
-            end,
-            RetentionPeriodHelper.GetReportingToday());
+        var validation = _controller.ApplyCustomRetentionRange(start, end);
 
         if (!validation.IsValid)
         {
@@ -2023,20 +1833,18 @@ public sealed class ReportsView : UserControl, IScrollHost
             return;
         }
 
-        _appliedCustomRetentionStart = start;
-        _appliedCustomRetentionEnd = end;
         SetRetentionStatus(null, isError: false, showRetry: false);
         await RefreshRetentionAsync();
     }
 
     private async Task RefreshRetentionAsync()
     {
-        if (IsDisposed || !_api.Session.IsAuthenticated || _isLoadingRetention || _isLoading)
+        if (IsDisposed || !_controller.IsAuthenticated || _isLoadingRetention || _isLoading)
         {
             return;
         }
 
-        if (!_api.Session.ActiveCompanyDatabaseId.HasValue)
+        if (!_controller.ActiveCompanyDatabaseId.HasValue)
         {
             SetRetentionStatus("No active company database is selected for this session.", isError: true, showRetry: true);
             LayoutCanvas();
@@ -2044,7 +1852,6 @@ public sealed class ReportsView : UserControl, IScrollHost
         }
 
         var (globalFrom, globalTo) = GetEffectiveDateRange();
-        var (retFrom, retTo) = GetEffectiveRetentionDateRange(globalFrom, globalTo);
 
         _retentionCts?.Cancel();
         _retentionCts?.Dispose();
@@ -2058,72 +1865,45 @@ public sealed class ReportsView : UserControl, IScrollHost
 
         try
         {
-            var query = new ReportQuery
-            {
-                DateFrom = globalFrom,
-                DateTo = globalTo,
-                RetentionDateFrom = retFrom,
-                RetentionDateTo = retTo,
-                AssignedAgentUserId = IsAdmin ? (_cmbAgentFilter?.SelectedItem as DropdownOption)?.Value : null,
-            };
+            var request = new RetentionRefreshRequest(
+                ActiveSection: _activeSection,
+                GlobalDateFrom: globalFrom,
+                GlobalDateTo: globalTo,
+                RetentionPreset: GetSelectedRetentionPreset(),
+                AssignedAgentUserId: IsAdmin ? (_cmbAgentFilter?.SelectedItem as ReportFilterOption)?.Value : null,
+                LeadType: _activeSection == ReportSection.LeadsCustomers
+                    ? (_cmbDetailFilter1.SelectedItem as ReportFilterOption)?.Value
+                    : null,
+                LeadStatus: _activeSection == ReportSection.LeadsCustomers
+                    ? (_cmbDetailFilter2.SelectedItem as ReportFilterOption)?.Value
+                    : null);
 
-            if (_activeSection == ReportSection.LeadsCustomers)
-            {
-                query.LeadType = (_cmbDetailFilter1.SelectedItem as DropdownOption)?.Value;
-                query.LeadStatus = (_cmbDetailFilter2.SelectedItem as DropdownOption)?.Value;
-            }
-
-            LeadsCustomersReportDto loadedLeads = await _api.GetLeadsCustomersReportAsync(query, cts.Token);
-            if (IsDisposed || cts.IsCancellationRequested)
+            var result = await _controller.RefreshRetentionAsync(request, cts.Token);
+            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
-            if (_overview is not null)
+            if (!result.Succeeded || result.Retention is null)
             {
-                _overview.LeadsAndCustomers.CustomerRetention = loadedLeads.CustomerRetention;
+                SetRetentionStatus(
+                    result.ErrorMessage ?? "Unable to update customer retention right now. Please try again.",
+                    isError: true,
+                    showRetry: true);
+                LayoutCanvas();
+                return;
             }
 
-            if (_leadsReport is not null)
+            if (_activeSection == ReportSection.LeadsCustomers && _controller.LeadsReport is not null)
             {
-                _leadsReport.CustomerRetention = loadedLeads.CustomerRetention;
-            }
-
-            if (_activeSection == ReportSection.LeadsCustomers && _leadsReport is not null)
-            {
-                RenderLeadsSection(_leadsReport);
+                RenderLeadsSection(_controller.LeadsReport);
             }
             else
             {
-                RenderRetentionSummaryCard(loadedLeads.CustomerRetention);
+                RenderRetentionSummaryCard(result.Retention);
             }
 
             LayoutCanvas();
-        }
-        catch (OperationCanceledException)
-        {
-            // Superseded or disposed.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                SetRetentionStatus(ex.Message, isError: true, showRetry: true);
-                LayoutCanvas();
-            }
-        }
-        catch (Exception)
-        {
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                SetRetentionStatus("Unable to update customer retention right now. Please try again.", isError: true, showRetry: true);
-                LayoutCanvas();
-            }
         }
         finally
         {
@@ -2214,7 +1994,7 @@ public sealed class ReportsView : UserControl, IScrollHost
 
     private void UpdateToolbarState()
     {
-        bool customPreset = string.Equals((_cmbDatePreset.SelectedItem as DropdownOption)?.Value, "custom", StringComparison.Ordinal);
+        bool customPreset = string.Equals((_cmbDatePreset.SelectedItem as ReportFilterOption)?.Value, "custom", StringComparison.Ordinal);
         _cmbDatePreset.Enabled = !_isLoading;
         _dtpFrom.Enabled = !_isLoading && customPreset;
         _dtpTo.Enabled = !_isLoading && customPreset;
@@ -2257,8 +2037,7 @@ public sealed class ReportsView : UserControl, IScrollHost
                 _cmbRetentionPeriod.SelectedIndex = 1; // Default: Last 90 Days
                 _dtpRetentionStart.Value = reportingTodayDate.AddDays(-89);
                 _dtpRetentionEnd.Value = reportingTodayDate;
-                _appliedCustomRetentionStart = null;
-                _appliedCustomRetentionEnd = null;
+                _controller.ClearCustomRetentionRange();
                 SetRetentionStatus(null, isError: false, showRetry: false);
             }
             finally
@@ -2276,75 +2055,48 @@ public sealed class ReportsView : UserControl, IScrollHost
         await LoadReportsAsync();
     }
 
-    private bool HasActiveReportData() => _activeSection switch
-    {
-        ReportSection.Overview => _overview is not null,
-        ReportSection.Properties => _propertiesReport is not null,
-        ReportSection.LeadsCustomers => _leadsReport is not null,
-        ReportSection.Sales => _salesReport is not null,
-        ReportSection.AgentPerformance => _agentPerfReport is not null,
-        ReportSection.Activity => _activityReport is not null,
-        _ => false,
-    };
+    private bool HasActiveReportData() => _controller.HasActiveReportData();
 
-    private string BuildExportCompanyLabel()
-    {
-        var company = _api.Session.Company;
-        string companyText = company is not null && !string.IsNullOrWhiteSpace(company.CompanyName)
-            ? company.CompanyName
-            : "Active Company";
-
-        int? dbId = _api.Session.ActiveCompanyDatabaseId;
-        var dbSummary = dbId.HasValue
-            ? _api.Session.TenantDatabases.FirstOrDefault(db => db.CompanyDatabaseId == dbId.Value)
-            : null;
-        string? dbText = dbSummary is not null && !string.IsNullOrWhiteSpace(dbSummary.CompanyName)
-            ? dbSummary.CompanyName
-            : null;
-
-        return string.IsNullOrWhiteSpace(dbText) || string.Equals(dbText, companyText, StringComparison.OrdinalIgnoreCase)
-            ? companyText
-            : $"{companyText} ({dbText})";
-    }
+    private string BuildExportCompanyLabel() => _controller.BuildExportCompanyLabel();
 
     private CsvExportResult? BuildActiveSectionCsv(DateTime exportedAtUtc)
     {
         switch (_activeSection)
         {
-            case ReportSection.Overview when _overview is not null:
+            case ReportSection.Overview when _controller.Overview is { } overview:
             {
-                ReportFilterContext ctx = BuildFilterContext(_overview.Scope, _overview.GeneratedAtUtc);
-                return ReportCsvExporter.BuildOverviewCsv(MapOverviewCsv(_overview), ctx, ctx.CompanyLabel, exportedAtUtc);
+                ReportFilterContext ctx = BuildFilterContext(overview.Scope, overview.GeneratedAtUtc);
+                return ReportCsvExporter.BuildOverviewCsv(MapOverviewCsv(overview), ctx, ctx.CompanyLabel, exportedAtUtc);
             }
 
-            case ReportSection.Properties when _propertiesReport is not null:
+            case ReportSection.Properties when _controller.PropertiesReport is { } propertiesReport:
             {
-                ReportFilterContext ctx = BuildFilterContext(_propertiesReport.Scope, _propertiesReport.GeneratedAtUtc);
-                return ReportCsvExporter.BuildPropertiesCsv(MapPropertyInventoryCsv(_propertiesReport), ctx, ctx.CompanyLabel, exportedAtUtc);
+                ReportFilterContext ctx = BuildFilterContext(propertiesReport.Scope, propertiesReport.GeneratedAtUtc);
+                return ReportCsvExporter.BuildPropertiesCsv(MapPropertyInventoryCsv(propertiesReport), ctx, ctx.CompanyLabel, exportedAtUtc);
             }
 
-            case ReportSection.LeadsCustomers when _leadsReport is not null:
+            case ReportSection.LeadsCustomers when _controller.LeadsReport is { } leadsReport:
             {
-                ReportFilterContext ctx = BuildFilterContext(_leadsReport.Scope, _leadsReport.GeneratedAtUtc);
-                return ReportCsvExporter.BuildLeadsCustomersCsv(MapLeadsCustomersCsv(_leadsReport), ctx, ctx.CompanyLabel, exportedAtUtc);
+                ReportFilterContext ctx = BuildFilterContext(leadsReport.Scope, leadsReport.GeneratedAtUtc);
+                return ReportCsvExporter.BuildLeadsCustomersCsv(MapLeadsCustomersCsv(leadsReport), ctx, ctx.CompanyLabel, exportedAtUtc);
             }
 
-            case ReportSection.Sales when _salesReport is not null:
+            case ReportSection.Sales when _controller.SalesReport is { } salesReport:
             {
-                ReportFilterContext ctx = BuildFilterContext(_salesReport.Scope, _salesReport.GeneratedAtUtc);
-                return ReportCsvExporter.BuildSalesPerformanceCsv(MapSalesPerformanceCsv(_salesReport), ctx, ctx.CompanyLabel, exportedAtUtc);
+                ReportFilterContext ctx = BuildFilterContext(salesReport.Scope, salesReport.GeneratedAtUtc);
+                return ReportCsvExporter.BuildSalesPerformanceCsv(MapSalesPerformanceCsv(salesReport), ctx, ctx.CompanyLabel, exportedAtUtc);
             }
 
-            case ReportSection.AgentPerformance when _agentPerfReport is not null:
+            case ReportSection.AgentPerformance when _controller.AgentPerfReport is { } agentPerfReport:
             {
-                ReportFilterContext ctx = BuildFilterContext(_agentPerfReport.Scope, _agentPerfReport.GeneratedAtUtc);
-                return ReportCsvExporter.BuildAgentPerformanceCsv(MapAgentPerformanceCsv(_agentPerfReport), ctx, ctx.CompanyLabel, exportedAtUtc);
+                ReportFilterContext ctx = BuildFilterContext(agentPerfReport.Scope, agentPerfReport.GeneratedAtUtc);
+                return ReportCsvExporter.BuildAgentPerformanceCsv(MapAgentPerformanceCsv(agentPerfReport), ctx, ctx.CompanyLabel, exportedAtUtc);
             }
 
-            case ReportSection.Activity when _activityReport is not null:
+            case ReportSection.Activity when _controller.ActivityReport is { } activityReport:
             {
-                ReportFilterContext ctx = BuildFilterContext(_activityReport.Scope, _activityReport.GeneratedAtUtc);
-                return ReportCsvExporter.BuildActivityCsv(MapActivityCsv(_activityReport), ctx, ctx.CompanyLabel, exportedAtUtc);
+                ReportFilterContext ctx = BuildFilterContext(activityReport.Scope, activityReport.GeneratedAtUtc);
+                return ReportCsvExporter.BuildActivityCsv(MapActivityCsv(activityReport), ctx, ctx.CompanyLabel, exportedAtUtc);
             }
 
             default:
@@ -2464,7 +2216,7 @@ public sealed class ReportsView : UserControl, IScrollHost
     }
 
     private static bool HasActiveDropdownValue(ComboBox? combo) =>
-        combo is { Visible: true, SelectedItem: DropdownOption opt } &&
+        combo is { Visible: true, SelectedItem: ReportFilterOption opt } &&
         !string.IsNullOrWhiteSpace(opt.Value);
 
     private void OpenGraphDetailDialog(ReportGraphId graphId, int? selectedIndex)
@@ -2491,11 +2243,11 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.MonthlyWonRevenueTrend:
             {
                 SalesPerformanceReportDto? sales = _activeSection == ReportSection.Sales
-                    ? _salesReport
-                    : _overview?.SalesPerformance;
+                    ? _controller.SalesReport
+                    : _controller.Overview?.SalesPerformance;
                 var ctx = BuildFilterContext(
                     sales?.Scope,
-                    sales?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    sales?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildMonthlyWonRevenueTrend(
                     sales is null ? null : MapMonthlyWon(sales.MonthlyWonSales),
                     ctx,
@@ -2507,12 +2259,12 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.SalesPipelineByStage:
             {
                 SalesPerformanceReportDto? sales = _activeSection == ReportSection.Sales
-                    ? _salesReport
-                    : _overview?.SalesPerformance;
+                    ? _controller.SalesReport
+                    : _controller.Overview?.SalesPerformance;
                 bool includeAll = _activeSection != ReportSection.Sales || !HasActiveDropdownValue(_cmbDetailFilter1);
                 var ctx = BuildFilterContext(
                     sales?.Scope,
-                    sales?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    sales?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildSalesPipelineByStage(
                     sales is null ? null : MapCategories(sales.ByStage),
                     ctx,
@@ -2524,12 +2276,12 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.PropertyInventoryByListingStatus:
             {
                 PropertyInventoryReportDto? props = _activeSection == ReportSection.Properties
-                    ? _propertiesReport
-                    : _overview?.PropertyInventory;
+                    ? _controller.PropertiesReport
+                    : _controller.Overview?.PropertyInventory;
                 bool includeAll = _activeSection != ReportSection.Properties || !HasActiveDropdownValue(_cmbDetailFilter1);
                 var ctx = BuildFilterContext(
                     props?.Scope,
-                    props?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    props?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildPropertyInventoryByListingStatus(
                     props is null ? null : MapCategories(props.ByListingStatus),
                     ctx,
@@ -2541,11 +2293,11 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.PropertyInventoryByType:
             {
                 PropertyInventoryReportDto? props = _activeSection == ReportSection.Properties
-                    ? _propertiesReport
-                    : _overview?.PropertyInventory;
+                    ? _controller.PropertiesReport
+                    : _controller.Overview?.PropertyInventory;
                 var ctx = BuildFilterContext(
                     props?.Scope,
-                    props?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    props?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildPropertyInventoryByType(
                     props is null ? null : MapCategories(props.ByPropertyType),
                     ctx,
@@ -2556,12 +2308,12 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.LeadsByFunnelStatus:
             {
                 LeadsCustomersReportDto? leads = _activeSection == ReportSection.LeadsCustomers
-                    ? _leadsReport
-                    : _overview?.LeadsAndCustomers;
+                    ? _controller.LeadsReport
+                    : _controller.Overview?.LeadsAndCustomers;
                 bool includeAll = _activeSection != ReportSection.LeadsCustomers || !HasActiveDropdownValue(_cmbDetailFilter2);
                 var ctx = BuildFilterContext(
                     leads?.Scope,
-                    leads?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    leads?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildLeadsByFunnelStatus(
                     leads is null ? null : MapCategories(leads.ByLeadStatus),
                     ctx,
@@ -2573,11 +2325,11 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.ConversionByLeadSource:
             {
                 LeadsCustomersReportDto? leads = _activeSection == ReportSection.LeadsCustomers
-                    ? _leadsReport
-                    : _overview?.LeadsAndCustomers;
+                    ? _controller.LeadsReport
+                    : _controller.Overview?.LeadsAndCustomers;
                 var ctx = BuildFilterContext(
                     leads?.Scope,
-                    leads?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    leads?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildConversionByLeadSource(
                     leads is null ? null : MapLeadSources(leads.ByLeadSource),
                     ctx,
@@ -2588,11 +2340,11 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.WonRevenueByAgent:
             {
                 AgentPerformanceReportDto? agents = _activeSection == ReportSection.AgentPerformance
-                    ? _agentPerfReport
-                    : _overview?.AgentPerformance;
+                    ? _controller.AgentPerfReport
+                    : _controller.Overview?.AgentPerformance;
                 var ctx = BuildFilterContext(
                     agents?.Scope,
-                    agents?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    agents?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildWonRevenueByAgent(
                     agents is null ? null : MapAgents(agents.Agents),
                     ctx,
@@ -2603,11 +2355,11 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.ConvertedCustomersByAgent:
             {
                 AgentPerformanceReportDto? agents = _activeSection == ReportSection.AgentPerformance
-                    ? _agentPerfReport
-                    : _overview?.AgentPerformance;
+                    ? _controller.AgentPerfReport
+                    : _controller.Overview?.AgentPerformance;
                 var ctx = BuildFilterContext(
                     agents?.Scope,
-                    agents?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    agents?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildConvertedCustomersByAgent(
                     agents is null ? null : MapAgents(agents.Agents),
                     ctx,
@@ -2618,11 +2370,11 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.FollowUpActivitiesByStatus:
             {
                 ActivityReportDto? activity = _activeSection == ReportSection.Activity
-                    ? _activityReport
-                    : _overview?.ActivitySummary;
+                    ? _controller.ActivityReport
+                    : _controller.Overview?.ActivitySummary;
                 var ctx = BuildFilterContext(
                     activity?.Scope,
-                    activity?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    activity?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildFollowUpActivitiesByStatus(
                     activity is null ? null : MapCategories(activity.ByFollowUpStatus),
                     ctx,
@@ -2633,12 +2385,12 @@ public sealed class ReportsView : UserControl, IScrollHost
             case ReportGraphId.ViewingAppointmentsByStatus:
             {
                 ActivityReportDto? activity = _activeSection == ReportSection.Activity
-                    ? _activityReport
-                    : _overview?.ActivitySummary;
+                    ? _controller.ActivityReport
+                    : _controller.Overview?.ActivitySummary;
                 bool includeAll = _activeSection != ReportSection.Activity || !HasActiveDropdownValue(_cmbDetailFilter2);
                 var ctx = BuildFilterContext(
                     activity?.Scope,
-                    activity?.GeneratedAtUtc ?? _overview?.GeneratedAtUtc);
+                    activity?.GeneratedAtUtc ?? _controller.Overview?.GeneratedAtUtc);
                 return ReportGraphAnalytics.BuildViewingAppointmentsByStatus(
                     activity is null ? null : MapCategories(activity.ByAppointmentStatus),
                     ctx,
@@ -2660,7 +2412,7 @@ public sealed class ReportsView : UserControl, IScrollHost
             : "All Time";
 
         string? agentFilterLabel = null;
-        if (IsAdmin && _cmbAgentFilter?.SelectedItem is DropdownOption agentOpt &&
+        if (IsAdmin && _cmbAgentFilter?.SelectedItem is ReportFilterOption agentOpt &&
             !string.IsNullOrWhiteSpace(agentOpt.Value))
         {
             agentFilterLabel = agentOpt.Label;
@@ -2679,9 +2431,8 @@ public sealed class ReportsView : UserControl, IScrollHost
     }
 
     private ReportFilterContext BuildFilterContext(string? scopeLabel, DateTime? generatedAtUtc) =>
-        _appliedFilters.BuildFilterContext(
-            _activeSection.ToString(),
-            IsAdmin,
+        _controller.BuildFilterContext(
+            _activeSection,
             scopeLabel,
             generatedAtUtc,
             CaptureCurrentFilterSnapshot(_activeSection));
@@ -2697,7 +2448,7 @@ public sealed class ReportsView : UserControl, IScrollHost
 
     private static void AddActiveDropdownFilter(List<string> target, string caption, ComboBox combo)
     {
-        if (!combo.Visible || combo.SelectedItem is not DropdownOption opt ||
+        if (!combo.Visible || combo.SelectedItem is not ReportFilterOption opt ||
             string.IsNullOrWhiteSpace(opt.Value))
         {
             return;
@@ -2836,24 +2587,7 @@ public sealed class ReportsView : UserControl, IScrollHost
 
     private void UpdateSubtitle()
     {
-        var company = _api.Session.Company;
-        string companyText = company is not null && !string.IsNullOrWhiteSpace(company.CompanyName)
-            ? company.CompanyName
-            : "Active Company";
-
-        int? dbId = _api.Session.ActiveCompanyDatabaseId;
-        var dbSummary = dbId.HasValue
-            ? _api.Session.TenantDatabases.FirstOrDefault(db => db.CompanyDatabaseId == dbId.Value)
-            : null;
-        string dbText = dbSummary is not null && !string.IsNullOrWhiteSpace(dbSummary.CompanyName)
-            ? dbSummary.CompanyName
-            : dbId.HasValue ? $"Database {dbId.Value}" : "Tenant Database";
-
-        string scope = IsAdmin
-            ? "Company-wide BI analytics & agent scorecards"
-            : "Personal portfolio analytics & performance metrics";
-
-        _pageTitle.Subtitle = $"{companyText} • {dbText} — {scope}";
+        _pageTitle.Subtitle = _controller.BuildHeaderSubtitle();
     }
 
     private void ShowBanner(string message, BannerKind kind, bool showRetry)
@@ -3002,7 +2736,36 @@ public sealed class ReportsView : UserControl, IScrollHost
                 y = _banner.Bottom + this.Px(12);
             }
 
-            int kpiH = this.Px(122);
+            bool kpiTwoByTwo = width < this.Px(880);
+            int kpiCols = kpiTwoByTwo ? 2 : 4;
+            int kpiRows = kpiTwoByTwo ? 2 : 1;
+            if (_kpiTable.ColumnCount != kpiCols || _kpiTable.RowCount != kpiRows)
+            {
+                _kpiTable.SuspendLayout();
+                _kpiTable.ColumnStyles.Clear();
+                _kpiTable.RowStyles.Clear();
+                _kpiTable.ColumnCount = kpiCols;
+                _kpiTable.RowCount = kpiRows;
+                for (int c = 0; c < kpiCols; c++)
+                {
+                    _kpiTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / kpiCols));
+                }
+                for (int r = 0; r < kpiRows; r++)
+                {
+                    _kpiTable.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / kpiRows));
+                }
+                for (int i = 0; i < _kpiCards.Count; i++)
+                {
+                    int col = i % kpiCols;
+                    int row = i / kpiCols;
+                    _kpiTable.SetCellPosition(_kpiCards[i], new TableLayoutPanelCellPosition(col, row));
+                    _kpiCards[i].Margin = new Padding(col == 0 ? 0 : this.Px(6), row == 0 ? 0 : this.Px(6), col == kpiCols - 1 ? 0 : this.Px(6), row == kpiRows - 1 ? 0 : this.Px(6));
+                }
+                _kpiTable.ResumeLayout(true);
+            }
+
+            int singleKpiH = this.Px(KpiCard.RecommendedMinimumLogicalHeight);
+            int kpiH = kpiTwoByTwo ? singleKpiH * 2 + this.Px(12) : singleKpiH;
             _kpiTable.Bounds = new Rectangle(pad, y, width, kpiH);
             y = _kpiTable.Bottom + this.Px(14);
 
@@ -3357,20 +3120,28 @@ public sealed class ReportsView : UserControl, IScrollHost
         int gap = this.Px(GridStyler.ToolbarGap);
         int rowGap = this.Px(GridStyler.ToolbarRowGap);
 
-        _sectionStrip.Bounds = new Rectangle(inset, headerH, innerW, btnH);
         int sx = 0;
+        int sy = 0;
+        int sectionGapX = this.Px(6);
+        int sectionGapY = this.Px(6);
         foreach (var btn in _sectionButtons.Values)
         {
             int w = GridStyler.MeasureButtonWidth(this, btn, 92);
-            btn.Bounds = new Rectangle(sx, 0, w, btnH);
-            sx += w + this.Px(6);
+            if (sx > 0 && sx + w > innerW)
+            {
+                sx = 0;
+                sy += btnH + sectionGapY;
+            }
+            btn.Bounds = new Rectangle(sx, sy, w, btnH);
+            sx += w + sectionGapX;
         }
+        _sectionStrip.Bounds = new Rectangle(inset, headerH, innerW, sy + btnH);
 
         int row2Y = _sectionStrip.Bottom + rowGap;
-        int lblW = this.Px(52);
-        int presetW = this.Px(136);
-        int dateW = this.Px(114);
-        int agentW = _cmbAgentFilter is not null ? this.Px(172) : 0;
+        int lblW = this.Px(54);
+        int presetW = this.Px(142);
+        int dateW = this.Px(116);
+        int agentW = _cmbAgentFilter is not null ? this.Px(178) : 0;
 
         _lblDateRange.Bounds = new Rectangle(inset, row2Y + (btnH - ctrlH) / 2, lblW, ctrlH);
         _cmbDatePreset.Bounds = new Rectangle(_lblDateRange.Right + this.Px(4), _lblDateRange.Top, presetW, ctrlH);
@@ -3378,14 +3149,26 @@ public sealed class ReportsView : UserControl, IScrollHost
         _dtpTo.Bounds = new Rectangle(_dtpFrom.Right + gap, _lblDateRange.Top, dateW, ctrlH);
 
         int nextX = _dtpTo.Right + gap;
+        int rowBottom = row2Y + btnH;
         if (_cmbAgentFilter is not null)
         {
-            _cmbAgentFilter.Bounds = new Rectangle(nextX, _lblDateRange.Top, agentW, ctrlH);
-            nextX = _cmbAgentFilter.Right + gap;
+            if (nextX + agentW <= inset + innerW)
+            {
+                _cmbAgentFilter.Bounds = new Rectangle(nextX, _lblDateRange.Top, agentW, ctrlH);
+                nextX = _cmbAgentFilter.Right + gap;
+            }
+            else
+            {
+                int agentRowY = rowBottom + rowGap;
+                _cmbAgentFilter.Bounds = new Rectangle(inset, agentRowY + (btnH - ctrlH) / 2, Math.Min(this.Px(220), innerW), ctrlH);
+                nextX = _cmbAgentFilter.Right + gap;
+                rowBottom = agentRowY + btnH;
+            }
         }
 
-        int rowBottom = row2Y + btnH;
-        int filterW = this.Px(164);
+        int filterW = this.Px(188);
+        int applyW = GridStyler.MeasureButtonWidth(this, _btnApply, 108);
+        int resetW = GridStyler.MeasureButtonWidth(this, _btnReset, 78);
 
         if (_cmbDetailFilter1.Visible || _cmbDetailFilter2.Visible)
         {
@@ -3403,19 +3186,28 @@ public sealed class ReportsView : UserControl, IScrollHost
                 fx = _cmbDetailFilter2.Right + gap;
             }
 
-            int applyW = GridStyler.MeasureButtonWidth(this, _btnApply, 108);
-            int resetW = GridStyler.MeasureButtonWidth(this, _btnReset, 78);
-            _btnReset.Bounds = new Rectangle(inset + innerW - resetW, row3Y, resetW, btnH);
-            _btnApply.Bounds = new Rectangle(_btnReset.Left - gap - applyW, row3Y, applyW, btnH);
-            _lblGeneratedAt.Bounds = new Rectangle(fx, row3Y, Math.Max(this.Px(120), _btnApply.Left - fx - gap), btnH);
-            rowBottom = row3Y + btnH;
+            if (fx + applyW + gap + resetW <= inset + innerW)
+            {
+                _btnReset.Bounds = new Rectangle(inset + innerW - resetW, row3Y, resetW, btnH);
+                _btnApply.Bounds = new Rectangle(_btnReset.Left - gap - applyW, row3Y, applyW, btnH);
+                rowBottom = row3Y + btnH;
+            }
+            else
+            {
+                int btnRowY = row3Y + btnH + rowGap;
+                _btnReset.Bounds = new Rectangle(inset + innerW - resetW, btnRowY, resetW, btnH);
+                _btnApply.Bounds = new Rectangle(_btnReset.Left - gap - applyW, btnRowY, applyW, btnH);
+                rowBottom = btnRowY + btnH;
+            }
+
+            int genY = rowBottom + rowGap;
+            _lblGeneratedAt.Bounds = new Rectangle(inset, genY, innerW, this.Px(22));
+            rowBottom = genY + this.Px(22);
         }
         else
         {
-            int applyW = GridStyler.MeasureButtonWidth(this, _btnApply, 108);
-            int resetW = GridStyler.MeasureButtonWidth(this, _btnReset, 78);
             int neededRight = applyW + gap + resetW;
-            if (nextX + neededRight <= inset + innerW)
+            if (nextX + neededRight <= inset + innerW && rowBottom == row2Y + btnH)
             {
                 _btnReset.Bounds = new Rectangle(inset + innerW - resetW, row2Y, resetW, btnH);
                 _btnApply.Bounds = new Rectangle(_btnReset.Left - gap - applyW, row2Y, applyW, btnH);

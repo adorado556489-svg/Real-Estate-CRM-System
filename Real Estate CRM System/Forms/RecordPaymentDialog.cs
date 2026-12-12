@@ -1,8 +1,9 @@
 using System.ComponentModel;
 using System.Globalization;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -347,12 +348,17 @@ public sealed class RecordPaymentDialog : Form
         return label;
     }
 
-    private static ComboBox CreateDropDown() => new()
+    private ComboBox CreateDropDown()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
-        BackColor = Theme.White,
-        ForeColor = Theme.TextPrimary,
-    };
+        var combo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Theme.White,
+            ForeColor = Theme.TextPrimary,
+        };
+        GridStyler.ConfigureAutoDropDownWidth(combo, this);
+        return combo;
+    }
 
     private void AddBalanceRow(string caption, Label valueLabel)
     {
@@ -1050,28 +1056,14 @@ public sealed class RecordPaymentDialog : Form
                 _headerCard.Bounds = new Rectangle(pad, pad, width, this.Px(74));
                 int y = _headerCard.Bottom + this.Px(10);
 
-                int inset = this.Px(Theme.Metrics.CardInset);
-                int rowY = this.Px(Theme.Metrics.CardHeader);
-                int keyW = this.Px(156);
-                int valW = Math.Max(this.Px(120), width - inset * 2 - keyW - this.Px(12));
-                var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-                var valFont = Theme.GetFont(ThemeFont.BodySemibold, this);
-
-                foreach (var (keyLabel, valueLabel) in _balanceRows)
-                {
-                    keyLabel.Font = keyFont;
-                    valueLabel.Font = valFont;
-                    keyLabel.Bounds = new Rectangle(inset, rowY, keyW, this.Px(20));
-                    valueLabel.Bounds = new Rectangle(inset + keyW + this.Px(12), rowY, valW, this.Px(20));
-                    rowY += this.Px(24);
-                }
-
-                _balanceCard.Bounds = new Rectangle(pad, y, width, rowY - this.Px(4) + this.Px(Theme.Metrics.CardBottomInset));
+                int balanceCardH = GridStyler.LayoutKeyValueRows(this, _balanceRows, width, keyColLogicalWidth: 156, rowGapLogical: 6);
+                _balanceCard.Bounds = new Rectangle(pad, y, width, balanceCardH);
                 y = _balanceCard.Bottom + this.Px(12);
 
                 int labelW = Math.Min(this.Px(168), Math.Max(this.Px(126), (int)(width * 0.31f)));
                 int inputW = Math.Max(this.Px(160), width - labelW - this.Px(10));
                 int ctrlH = this.Px(GridStyler.ControlHeight);
+                var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
                 var bodyFont = Theme.GetFont(ThemeFont.Body, this);
 
                 foreach (var (caption, input) in _fieldRows)

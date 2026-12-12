@@ -1,4 +1,3 @@
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
@@ -75,13 +74,13 @@ public sealed class AppointmentsView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("Code", 122, 108f),
-        new("Schedule", 172, 152f),
-        new("Lead", 132, 140f),
-        new("Property", 136, 150f),
-        new("Status", 110, 92f),
-        new("AssignedAgent", 120, 96f),
-        new("Notes", 140, 145f),
+        new("Code", 126, 108f),
+        new("Schedule", 184, 158f),
+        new("Lead", 160, 145f),
+        new("Property", 168, 154f),
+        new("Status", 122, 96f),
+        new("AssignedAgent", 136, 104f),
+        new("Notes", 168, 150f),
     ];
 
     // Footer count summary
@@ -437,12 +436,17 @@ public sealed class AppointmentsView : UserControl, IScrollHost
         }
     }
 
-    private static ComboBox CreateDropdown() => new()
+    private ComboBox CreateDropdown()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
-        BackColor = Theme.White,
-        ForeColor = Theme.TextPrimary,
-    };
+        var combo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Theme.White,
+            ForeColor = Theme.TextPrimary,
+        };
+        GridStyler.ConfigureAutoDropDownWidth(combo, this);
+        return combo;
+    }
 
     private void BuildColumns()
     {

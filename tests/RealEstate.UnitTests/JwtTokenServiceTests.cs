@@ -147,4 +147,58 @@ public sealed class JwtTokenServiceTests
 
         Assert.Throws<ArgumentException>(() => service.CreateAccessToken(request));
     }
+
+    [Theory]
+    [InlineData(AppRoles.Admin)]
+    [InlineData(AppRoles.Agent)]
+    public void CreateAccessToken_ThrowsArgumentException_WhenCompanyRoleHasNullCompanyId(string role)
+    {
+        var service = CreateService();
+        var request = new JwtTokenRequest("u1", "a@example.invalid", null, role, "stamp");
+
+        Assert.Throws<ArgumentException>(() => service.CreateAccessToken(request));
+    }
+
+    [Fact]
+    public async Task CreateAccessToken_IssuesValidHs256Jwt_ForSuperAdmin_WithoutCompanyIdClaim()
+    {
+        var service = CreateService(accessTokenMinutes: 30);
+        var request = new JwtTokenRequest(
+            UserId: "superadmin-1",
+            Email: "superadmin@example.invalid",
+            CompanyId: null,
+            Role: AppRoles.SuperAdmin,
+            SecurityStamp: "stamp-sa-xyz");
+
+        var issued = service.CreateAccessToken(request);
+        var handler = new JsonWebTokenHandler { MapInboundClaims = false };
+        var parsedToken = handler.ReadJsonWebToken(issued.AccessToken);
+
+        var validationResult = await handler.ValidateTokenAsync(
+            issued.AccessToken,
+            new TokenValidationParameters
+            {
+                ValidateIssuer = true,
+                ValidIssuer = SyntheticIssuer,
+                ValidateAudience = true,
+                ValidAudience = SyntheticAudience,
+                ValidateIssuerSigningKey = true,
+                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(SyntheticSigningKey)),
+                ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
+                ValidateLifetime = true,
+                RequireExpirationTime = true,
+                RequireSignedTokens = true,
+                ClockSkew = TimeSpan.Zero
+            });
+
+        Assert.True(validationResult.IsValid);
+        Assert.DoesNotContain(parsedToken.Claims, c => c.Type == AuthClaimTypes.CompanyId);
+
+        var claims = parsedToken.Claims.ToDictionary(c => c.Type, c => c.Value, StringComparer.Ordinal);
+        Assert.Equal("superadmin-1", claims[AuthClaimTypes.UserId]);
+        Assert.Equal("superadmin@example.invalid", claims[AuthClaimTypes.Email]);
+        Assert.Equal(AppRoles.SuperAdmin, claims[AuthClaimTypes.Role]);
+        Assert.Equal("stamp-sa-xyz", claims[AuthClaimTypes.SecurityStamp]);
+        Assert.True(Guid.TryParse(claims[AuthClaimTypes.JwtId], out var jti) && jti != Guid.Empty);
+    }
 }

@@ -1,4 +1,5 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
 using RealEstate.desktop.Services;
@@ -7,7 +8,7 @@ using RealEstate.desktop.Styling;
 namespace RealEstate.desktop.Views;
 
 /// <summary>
-/// Dedicated role-aware Follow-Ups screen powered by the paginated cross-Lead agenda API
+/// Dedicated role-aware Follow-Ups screen powered by <see cref="FollowUpsController"/>
 /// (GET /companies/{companyId}/databases/{companyDatabaseId}/follow-ups).
 /// </summary>
 public sealed class FollowUpsView : UserControl, IScrollHost
@@ -19,17 +20,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
         Error,
     }
 
-    private sealed record LeadFilterOption(string Label, int? LeadId)
-    {
-        public override string ToString() => Label;
-    }
-
-    private sealed record AgentFilterOption(string Label, string? AgentUserId)
-    {
-        public override string ToString() => Label;
-    }
-
-    private readonly CrmApiClient _api;
+    private readonly FollowUpsController _controller;
     private readonly CancellationTokenSource _viewCts = new();
     private CancellationTokenSource? _agendaLoadCts;
 
@@ -78,14 +69,14 @@ public sealed class FollowUpsView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("Title", 124, 150f),
-        new("Lead", 128, 148f),
-        new("LeadStatus", 114, 90f),
-        new("DueDate", 126, 116f),
-        new("Urgency", 116, 90f),
-        new("Status", 120, 90f),
-        new("AssignedAgent", 102, 96f),
-        new("Description", 120, 140f),
+        new("Title", 162, 158f),
+        new("Lead", 156, 152f),
+        new("LeadStatus", 120, 94f),
+        new("DueDate", 144, 122f),
+        new("Urgency", 126, 96f),
+        new("Status", 126, 96f),
+        new("AssignedAgent", 134, 104f),
+        new("Description", 168, 150f),
     ];
 
     // Pagination footer
@@ -96,30 +87,25 @@ public sealed class FollowUpsView : UserControl, IScrollHost
     private readonly SecondaryButton _btnPrevPage;
     private readonly SecondaryButton _btnNextPage;
 
-    private PaginatedFollowUpAgendaDto? _lastAgenda;
-    private List<FollowUpAgendaItemDto> _pageItems = [];
-    private List<LeadDto> _leads = [];
-    private List<AgentDirectoryItemDto> _agents = [];
-    private Dictionary<string, AgentDirectoryItemDto> _agentLookup = new(StringComparer.Ordinal);
-
-    private bool _leadsLoaded;
-    private int _currentPage = FollowUpAgendaQuery.DefaultPage;
-    private int _pageSize = FollowUpAgendaQuery.DefaultPageSize;
     private bool _isLoading;
     private bool _isMutating;
-    private bool _hasLoadError;
     private bool _isBindingGrid;
     private bool _isSyncingFilters;
     private bool _isInitialized;
     private bool _layingOutCanvas;
     private int _scrollOffset;
 
-    private bool IsAdmin => _api.Session.IsAdmin;
-    private bool IsAgent => _api.Session.IsAgent;
+    private bool IsAdmin => _controller.IsAdmin;
+    private bool IsAgent => _controller.IsAgent;
 
     public FollowUpsView(CrmApiClient api)
+        : this(new FollowUpsController(api))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public FollowUpsView(FollowUpsController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         SuspendLayout();
         try
@@ -177,6 +163,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             "Custom Due Range",
         ]);
         _cmbScheduleFilter.SelectedIndex = 0;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbScheduleFilter, this);
         _cmbScheduleFilter.SelectedIndexChanged += async (_, _) => await OnScheduleFilterChangedAsync();
 
         _cmbStatusFilter = new ComboBox
@@ -188,6 +175,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
         _cmbStatusFilter.Items.Add("All Statuses");
         _cmbStatusFilter.Items.AddRange(FollowUpStatuses.All);
         _cmbStatusFilter.SelectedIndex = 0;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbStatusFilter, this);
         _cmbStatusFilter.SelectedIndexChanged += async (_, _) => await OnStatusFilterChangedAsync();
 
         _cmbLeadFilter = new ComboBox
@@ -197,6 +185,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             ForeColor = Theme.TextPrimary,
         };
         PopulateLeadFilterOptions();
+        GridStyler.ConfigureAutoDropDownWidth(_cmbLeadFilter, this);
         _cmbLeadFilter.SelectedIndexChanged += async (_, _) =>
         {
             if (!_isSyncingFilters)
@@ -214,6 +203,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
                 ForeColor = Theme.TextPrimary,
             };
             PopulateAgentFilterOptions();
+            GridStyler.ConfigureAutoDropDownWidth(_cmbAgentFilter, this);
             _cmbAgentFilter.SelectedIndexChanged += async (_, _) =>
             {
                 if (!_isSyncingFilters)
@@ -421,8 +411,8 @@ public sealed class FollowUpsView : UserControl, IScrollHost
                 int.TryParse(_cmbPageSize.SelectedItem?.ToString(), out int newSize) &&
                 newSize is >= 1 and <= FollowUpAgendaQuery.MaxPageSize)
             {
-                _pageSize = newSize;
-                _currentPage = 1;
+                _controller.PageSize = newSize;
+                _controller.CurrentPage = 1;
                 await LoadAgendaAsync();
             }
         };
@@ -430,9 +420,9 @@ public sealed class FollowUpsView : UserControl, IScrollHost
         _btnPrevPage = new SecondaryButton { Text = "Previous", Enabled = false };
         _btnPrevPage.Click += async (_, _) =>
         {
-            if (_currentPage > 1)
+            if (_controller.CurrentPage > 1)
             {
-                _currentPage--;
+                _controller.CurrentPage--;
                 await LoadAgendaAsync();
             }
         };
@@ -440,9 +430,9 @@ public sealed class FollowUpsView : UserControl, IScrollHost
         _btnNextPage = new SecondaryButton { Text = "Next", Enabled = false };
         _btnNextPage.Click += async (_, _) =>
         {
-            if (_lastAgenda is not null && _currentPage < _lastAgenda.TotalPages)
+            if (_controller.LastAgenda is not null && _controller.CurrentPage < _controller.LastAgenda.TotalPages)
             {
-                _currentPage++;
+                _controller.CurrentPage++;
                 await LoadAgendaAsync();
             }
         };
@@ -945,27 +935,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
 
     private void UpdateSubtitle()
     {
-        var company = _api.Session.Company;
-        string companyText = company is not null && !string.IsNullOrWhiteSpace(company.CompanyName)
-            ? company.CompanyName
-            : "Active Company";
-
-        int? dbId = _api.Session.ActiveCompanyDatabaseId;
-        var dbSummary = dbId.HasValue
-            ? _api.Session.TenantDatabases.FirstOrDefault(db => db.CompanyDatabaseId == dbId.Value)
-            : null;
-
-        string dbText = dbSummary is not null && !string.IsNullOrWhiteSpace(dbSummary.CompanyName)
-            ? dbSummary.CompanyName
-            : dbId.HasValue
-                ? $"Database {dbId.Value}"
-                : "Tenant Database";
-
-        string scope = IsAdmin
-            ? "Company-wide cross-lead follow-up agenda"
-            : "Follow-up agenda for your assigned active leads";
-
-        _pageTitle.Subtitle = $"{companyText} • {dbText} — {scope}";
+        _pageTitle.Subtitle = _controller.BuildHeaderSubtitle();
     }
 
     // =======================================================================
@@ -1061,7 +1031,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             if (_cmbAgentFilter is not null && _cmbAgentFilter.Items.Count > 0) _cmbAgentFilter.SelectedIndex = 0;
             _txtSearch.Text = string.Empty;
             _dateRangePanel.Visible = false;
-            _currentPage = FollowUpAgendaQuery.DefaultPage;
+            _controller.CurrentPage = FollowUpAgendaQuery.DefaultPage;
             LayoutCanvas();
         }
         finally
@@ -1074,14 +1044,14 @@ public sealed class FollowUpsView : UserControl, IScrollHost
 
     private Task ResetPageAndLoadAsync()
     {
-        _currentPage = 1;
+        _controller.CurrentPage = 1;
         return LoadAgendaAsync();
     }
 
     private async Task RefreshAgendaAndLookupsAsync()
     {
         var agendaTask = LoadAgendaAsync();
-        if (!_leadsLoaded || _agentLookup.Count == 0)
+        if (!_controller.LeadsLoaded || _controller.AgentLookup.Count == 0)
         {
             var lookupsTask = LoadSupportingLookupsAsync();
             await Task.WhenAll(agendaTask, lookupsTask);
@@ -1093,105 +1063,39 @@ public sealed class FollowUpsView : UserControl, IScrollHost
 
     private async Task LoadSupportingLookupsAsync()
     {
-        try
+        var result = await _controller.LoadSupportingLookupsAsync(_viewCts.Token);
+        if (IsDisposed || result.WasCanceled || result.SessionExpired)
         {
-            var leadsTask = TryLoadLeadsSafeAsync(_viewCts.Token);
-            var agentsTask = TryLoadAgentsSafeAsync(_viewCts.Token);
-            await Task.WhenAll(leadsTask, agentsTask);
+            return;
+        }
 
-            if (IsDisposed)
-            {
-                return;
-            }
+        if (result.AgentsUpdated)
+        {
+            PopulateAgentFilterOptions();
+        }
 
-            bool updatedAgents = false;
-            if (agentsTask.Result is not null)
-            {
-                _agents = agentsTask.Result;
-                _agentLookup = _agents
-                    .Where(a => !string.IsNullOrWhiteSpace(a.Id))
-                    .GroupBy(a => a.Id, StringComparer.Ordinal)
-                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-                PopulateAgentFilterOptions();
-                updatedAgents = true;
-            }
+        if (result.LeadsLoaded)
+        {
+            PopulateLeadFilterOptions();
+        }
 
-            if (leadsTask.Result is not null)
-            {
-                _leads = leadsTask.Result;
-                _leadsLoaded = true;
-                PopulateLeadFilterOptions();
-            }
-
-            if (updatedAgents && _pageItems.Count > 0)
-            {
-                ApplyPageSearch();
-            }
-        }
-        catch (OperationCanceledException) when (_viewCts.IsCancellationRequested)
+        if (result.AgentsUpdated && _controller.PageItems.Count > 0)
         {
-            // View disposed while loading lookups.
-        }
-        catch (ApiClientException ex) when (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-        {
-            // Handled via UserSession.NotifyUnauthorized.
-        }
-    }
-
-    private async Task<List<LeadDto>?> TryLoadLeadsSafeAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _api.GetLeadsAsync(ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (ApiClientException ex) when (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-        {
-            throw;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private async Task<List<AgentDirectoryItemDto>?> TryLoadAgentsSafeAsync(CancellationToken ct)
-    {
-        try
-        {
-            return await _api.GetAgentsAsync(includeInactive: IsAdmin, search: null, ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (ApiClientException ex) when (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-        {
-            throw;
-        }
-        catch
-        {
-            return null;
+            ApplyPageSearch();
         }
     }
 
     private void PopulateLeadFilterOptions()
     {
-        var prev = _cmbLeadFilter.SelectedItem as LeadFilterOption;
+        var prev = _cmbLeadFilter.SelectedItem as FollowUpLeadFilterOption;
+        var options = _controller.GetLeadFilterOptions();
         _isSyncingFilters = true;
         try
         {
             _cmbLeadFilter.Items.Clear();
-            _cmbLeadFilter.Items.Add(new LeadFilterOption("All Leads", null));
-
-            foreach (var lead in _leads)
+            foreach (var option in options)
             {
-                _cmbLeadFilter.Items.Add(new LeadFilterOption(
-                    $"{lead.LeadCode} — {lead.FullName} ({lead.Status})",
-                    lead.LeadId));
+                _cmbLeadFilter.Items.Add(option);
             }
 
             int idx = 0;
@@ -1199,7 +1103,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             {
                 for (int i = 0; i < _cmbLeadFilter.Items.Count; i++)
                 {
-                    if (_cmbLeadFilter.Items[i] is LeadFilterOption opt && opt.LeadId == prevId)
+                    if (_cmbLeadFilter.Items[i] is FollowUpLeadFilterOption opt && opt.LeadId == prevId)
                     {
                         idx = i;
                         break;
@@ -1222,22 +1126,15 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             return;
         }
 
-        var prev = _cmbAgentFilter.SelectedItem as AgentFilterOption;
+        var prev = _cmbAgentFilter.SelectedItem as FollowUpAgentFilterOption;
+        var options = _controller.GetAgentFilterOptions();
         _isSyncingFilters = true;
         try
         {
             _cmbAgentFilter.Items.Clear();
-            _cmbAgentFilter.Items.Add(new AgentFilterOption("All Agents", null));
-
-            foreach (var agent in _agents)
+            foreach (var option in options)
             {
-                string label = LeadDialogHelper.FormatAgentNameAndEmail(agent);
-                if (!agent.IsActive)
-                {
-                    label = $"{label} (Inactive)";
-                }
-
-                _cmbAgentFilter.Items.Add(new AgentFilterOption(label, agent.Id));
+                _cmbAgentFilter.Items.Add(option);
             }
 
             int idx = 0;
@@ -1245,7 +1142,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             {
                 for (int i = 0; i < _cmbAgentFilter.Items.Count; i++)
                 {
-                    if (_cmbAgentFilter.Items[i] is AgentFilterOption opt &&
+                    if (_cmbAgentFilter.Items[i] is FollowUpAgentFilterOption opt &&
                         string.Equals(opt.AgentUserId, prev.AgentUserId, StringComparison.Ordinal))
                     {
                         idx = i;
@@ -1294,10 +1191,10 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             TodayOnly = schedMode == 2,
             DueFromUtc = dueFromUtc,
             DueToUtc = dueToUtc,
-            LeadId = (_cmbLeadFilter.SelectedItem as LeadFilterOption)?.LeadId,
-            AssignedAgentUserId = IsAdmin ? (_cmbAgentFilter?.SelectedItem as AgentFilterOption)?.AgentUserId : null,
-            Page = _currentPage,
-            PageSize = _pageSize,
+            LeadId = (_cmbLeadFilter.SelectedItem as FollowUpLeadFilterOption)?.LeadId,
+            AssignedAgentUserId = IsAdmin ? (_cmbAgentFilter?.SelectedItem as FollowUpAgentFilterOption)?.AgentUserId : null,
+            Page = _controller.CurrentPage,
+            PageSize = _controller.PageSize,
         };
     }
 
@@ -1321,55 +1218,32 @@ public sealed class FollowUpsView : UserControl, IScrollHost
         _agendaLoadCts = cts;
 
         _isLoading = true;
-        _hasLoadError = false;
         UpdateActionState();
         UpdatePaginationAndEmptyState(visibleCount: _grid.Rows.Count);
 
         try
         {
-            var result = await _api.GetFollowUpAgendaAsync(query, cts.Token);
-            if (IsDisposed || cts.IsCancellationRequested)
+            var result = await _controller.LoadAgendaAsync(query, cts.Token);
+            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
-            _lastAgenda = result;
-            _currentPage = Math.Max(1, result.Page);
-            _pageSize = Math.Clamp(result.PageSize, 1, FollowUpAgendaQuery.MaxPageSize);
-            _pageItems = result.Items.ToList();
-            _hasLoadError = false;
+            if (result.IsValidationError)
+            {
+                ShowBanner(result.ErrorMessage ?? "Due 'From' date cannot be later than 'To' date.", BannerKind.Error, showRetry: false);
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                ApplyPageSearch(clearSelection: true);
+                ShowBanner(result.ErrorMessage ?? "Unable to load follow-up agenda.", BannerKind.Error, showRetry: true);
+                return;
+            }
 
             HideBanner();
             ApplyPageSearch(selectFollowUpIdAfterLoad, clearSelection);
-        }
-        catch (OperationCanceledException)
-        {
-            // Superseded by newer filter/page change or view disposal.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _pageItems = [];
-                _hasLoadError = true;
-                ApplyPageSearch(clearSelection: true);
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _pageItems = [];
-                _hasLoadError = true;
-                ApplyPageSearch(clearSelection: true);
-                ShowBanner($"Unexpected error while loading follow-ups: {ex.Message}", BannerKind.Error, showRetry: true);
-            }
         }
         finally
         {
@@ -1388,23 +1262,7 @@ public sealed class FollowUpsView : UserControl, IScrollHost
     private void ApplyPageSearch(int? selectFollowUpIdAfterLoad = null, bool clearSelection = false)
     {
         int? targetId = clearSelection ? null : (selectFollowUpIdAfterLoad ?? GetSelectedItem()?.FollowUpActivityId);
-        string query = _txtSearch.Text.Trim();
-
-        IEnumerable<FollowUpAgendaItemDto> filtered = _pageItems;
-        if (!string.IsNullOrEmpty(query))
-        {
-            filtered = filtered.Where(item =>
-                item.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (!string.IsNullOrWhiteSpace(item.Description) && item.Description.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                item.LeadCode.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.LeadFullName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.LeadType.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                item.LeadStatus.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                LeadDialogHelper.ResolveAgentDisplay(item.AssignedAgentUserId, _agentLookup, _api.Session.User, unassignedText: "Unassigned", fallbackText: "Company Agent")
-                    .Contains(query, StringComparison.OrdinalIgnoreCase));
-        }
-
-        var list = filtered.ToList();
+        var list = _controller.FilterPageItems(_txtSearch.Text);
 
         _isBindingGrid = true;
         try
@@ -1416,15 +1274,10 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             for (int i = 0; i < list.Count; i++)
             {
                 var item = list[i];
-                DateTime dueUtc = FollowUpDetailsDialog.NormalizeUtc(item.DueDate);
+                DateTime dueUtc = FollowUpsController.NormalizeUtc(item.DueDate);
                 string localDueText = dueUtc.ToLocalTime().ToString("MMM d, yyyy h:mm tt", Formatters.Culture);
-                string urgency = FollowUpDetailsDialog.GetScheduleIndicator(item.Status, dueUtc);
-                string agentText = LeadDialogHelper.ResolveAgentDisplay(
-                    item.AssignedAgentUserId,
-                    _agentLookup,
-                    _api.Session.User,
-                    unassignedText: "Unassigned",
-                    fallbackText: "Company Agent");
+                string urgency = FollowUpsController.GetScheduleIndicator(item.Status, dueUtc);
+                string agentText = _controller.ResolveAgentDisplay(item.AssignedAgentUserId);
 
                 int idx = _grid.Rows.Add(
                     item.Title,
@@ -1468,6 +1321,8 @@ public sealed class FollowUpsView : UserControl, IScrollHost
         bool busy = _isLoading || _isMutating;
         bool todayUtcActive = _cmbScheduleFilter.SelectedIndex == 2;
         string utcSuffix = todayUtcActive ? " • UTC day filter" : string.Empty;
+        var lastAgenda = _controller.LastAgenda;
+        var pageItems = _controller.PageItems;
 
         if (_isLoading)
         {
@@ -1476,14 +1331,14 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             _btnNextPage.Enabled = false;
             _cmbPageSize.Enabled = false;
         }
-        else if (_hasLoadError || _lastAgenda is null)
+        else if (_controller.HasLoadError || lastAgenda is null)
         {
             _lblPageSummary.Text = "Unable to load follow-up agenda.";
             _btnPrevPage.Enabled = false;
             _btnNextPage.Enabled = false;
             _cmbPageSize.Enabled = !busy;
         }
-        else if (_lastAgenda.TotalCount == 0)
+        else if (lastAgenda.TotalCount == 0)
         {
             _lblPageSummary.Text = $"Showing 0 follow-up(s) • Page 1 of 0{utcSuffix}";
             _btnPrevPage.Enabled = false;
@@ -1492,18 +1347,18 @@ public sealed class FollowUpsView : UserControl, IScrollHost
         }
         else
         {
-            int startIndex = ((_lastAgenda.Page - 1) * _lastAgenda.PageSize) + 1;
-            int endIndex = startIndex + _pageItems.Count - 1;
-            string searchNote = visibleCount != _pageItems.Count
+            int startIndex = ((lastAgenda.Page - 1) * lastAgenda.PageSize) + 1;
+            int endIndex = startIndex + pageItems.Count - 1;
+            string searchNote = visibleCount != pageItems.Count
                 ? $" ({visibleCount} matching page search)"
                 : string.Empty;
 
-            _lblPageSummary.Text = _pageItems.Count > 0
-                ? $"Showing {startIndex}–{endIndex} of {_lastAgenda.TotalCount} follow-up(s){searchNote} • Page {_lastAgenda.Page} of {Math.Max(1, _lastAgenda.TotalPages)}{utcSuffix}"
-                : $"No items on page {_lastAgenda.Page} of {Math.Max(1, _lastAgenda.TotalPages)} ({_lastAgenda.TotalCount} total){utcSuffix}";
+            _lblPageSummary.Text = pageItems.Count > 0
+                ? $"Showing {startIndex}–{endIndex} of {lastAgenda.TotalCount} follow-up(s){searchNote} • Page {lastAgenda.Page} of {Math.Max(1, lastAgenda.TotalPages)}{utcSuffix}"
+                : $"No items on page {lastAgenda.Page} of {Math.Max(1, lastAgenda.TotalPages)} ({lastAgenda.TotalCount} total){utcSuffix}";
 
-            _btnPrevPage.Enabled = !busy && _lastAgenda.Page > 1;
-            _btnNextPage.Enabled = !busy && _lastAgenda.Page < _lastAgenda.TotalPages;
+            _btnPrevPage.Enabled = !busy && lastAgenda.Page > 1;
+            _btnNextPage.Enabled = !busy && lastAgenda.Page < lastAgenda.TotalPages;
             _cmbPageSize.Enabled = !busy;
         }
 
@@ -1517,11 +1372,11 @@ public sealed class FollowUpsView : UserControl, IScrollHost
         {
             _lblEmptyState.Text = "Loading follow-up agenda...";
         }
-        else if (_hasLoadError)
+        else if (_controller.HasLoadError)
         {
             _lblEmptyState.Text = "Unable to load follow-up agenda. Use Retry above to try again.";
         }
-        else if (_pageItems.Count == 0)
+        else if (pageItems.Count == 0)
         {
             bool hasFilters = _cmbScheduleFilter.SelectedIndex > 0 ||
                               _cmbStatusFilter.SelectedIndex > 0 ||
@@ -1554,65 +1409,38 @@ public sealed class FollowUpsView : UserControl, IScrollHost
     private void UpdateActionState()
     {
         var selected = GetSelectedItem();
-        bool hasSelection = selected is not null;
         bool busy = _isLoading || _isMutating;
+        var state = _controller.EvaluateActionState(selected, busy);
 
-        _cmbScheduleFilter.Enabled = !busy;
-        _cmbStatusFilter.Enabled = !busy;
-        _cmbLeadFilter.Enabled = !busy;
+        _cmbScheduleFilter.Enabled = state.CanEditFilters;
+        _cmbStatusFilter.Enabled = state.CanEditFilters;
+        _cmbLeadFilter.Enabled = state.CanEditFilters;
         if (_cmbAgentFilter is not null)
         {
-            _cmbAgentFilter.Enabled = !busy;
+            _cmbAgentFilter.Enabled = state.CanEditFilters;
         }
 
-        _btnResetFilters.Enabled = !busy;
-        _btnRefresh.Enabled = !busy;
-        _btnRetry.Enabled = !busy;
-        _btnApplyRange.Enabled = !busy;
-        _btnDetails.Enabled = !busy && hasSelection;
+        _btnResetFilters.Enabled = state.CanEditFilters;
+        _btnRefresh.Enabled = state.CanRefresh;
+        _btnRetry.Enabled = state.CanRetry;
+        _btnApplyRange.Enabled = state.CanEditFilters;
+        _btnDetails.Enabled = state.CanViewDetails;
 
         if (_btnAdd is not null)
         {
-            _btnAdd.Enabled = !busy && IsAgent;
+            _btnAdd.Enabled = state.CanAdd;
         }
 
         if (IsAgent)
         {
-            bool parentClosedOrLost = selected is not null && LeadStatuses.IsClosedOrLost(selected.LeadStatus);
-            bool canWrite = hasSelection && !parentClosedOrLost && !busy;
-
-            if (_btnEdit is not null) _btnEdit.Enabled = canWrite;
-            if (_btnDelete is not null) _btnDelete.Enabled = canWrite;
-            if (_btnMarkCompleted is not null) _btnMarkCompleted.Enabled = canWrite && !FollowUpStatuses.IsCompleted(selected!.Status);
-            if (_btnMarkPending is not null) _btnMarkPending.Enabled = canWrite && !FollowUpStatuses.IsPending(selected!.Status);
-            if (_btnMarkCancelled is not null) _btnMarkCancelled.Enabled = canWrite && !FollowUpStatuses.IsCancelled(selected!.Status);
+            if (_btnEdit is not null) _btnEdit.Enabled = state.CanEdit;
+            if (_btnDelete is not null) _btnDelete.Enabled = state.CanDelete;
+            if (_btnMarkCompleted is not null) _btnMarkCompleted.Enabled = state.CanMarkCompleted;
+            if (_btnMarkPending is not null) _btnMarkPending.Enabled = state.CanMarkPending;
+            if (_btnMarkCancelled is not null) _btnMarkCancelled.Enabled = state.CanMarkCancelled;
         }
 
-        _lblActionHint.Text = BuildActionHint(selected);
-    }
-
-    private string BuildActionHint(FollowUpAgendaItemDto? selected)
-    {
-        if (selected is null)
-        {
-            return IsAdmin
-                ? "Administrator view is read-only. Select a follow-up activity to inspect details."
-                : "Select a follow-up activity to inspect details, edit, update status, or delete.";
-        }
-
-        if (!IsAgent)
-        {
-            return "Administrator view is read-only for follow-up activities. Double-click any row or click View Details to inspect.";
-        }
-
-        if (LeadStatuses.IsClosedOrLost(selected.LeadStatus))
-        {
-            return $"Related Lead '{selected.LeadCode}' has status '{selected.LeadStatus}'. Follow-up modifications are blocked while Closed or Lost.";
-        }
-
-        string urgency = FollowUpDetailsDialog.GetScheduleIndicator(selected.Status, selected.DueDate);
-        string urgencySuffix = urgency is "Overdue" or "Due Today" ? $" ({urgency})" : string.Empty;
-        return $"{selected.Title} — {selected.Status}{urgencySuffix} • Lead {selected.LeadCode}.";
+        _lblActionHint.Text = state.ActionHint;
     }
 
     // =======================================================================
@@ -1626,17 +1454,15 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             return;
         }
 
-        using var dialog = new FollowUpDetailsDialog(_api, selected, _agentLookup);
+        using var dialog = new FollowUpDetailsDialog(_controller, selected, _controller.AgentLookup);
         dialog.ShowDialog(FindForm());
 
-        if (!IsDisposed && _api.Session.IsAuthenticated && dialog.CurrentItem.FollowUpActivityId == selected.FollowUpActivityId)
+        if (!IsDisposed &&
+            _controller.IsAuthenticated &&
+            dialog.CurrentItem.FollowUpActivityId == selected.FollowUpActivityId &&
+            _controller.TryUpdateCachedItem(dialog.CurrentItem))
         {
-            int idx = _pageItems.FindIndex(x => x.FollowUpActivityId == selected.FollowUpActivityId);
-            if (idx >= 0)
-            {
-                _pageItems[idx] = dialog.CurrentItem;
-                ApplyPageSearch(selectFollowUpIdAfterLoad: selected.FollowUpActivityId);
-            }
+            ApplyPageSearch(selectFollowUpIdAfterLoad: selected.FollowUpActivityId);
         }
     }
 
@@ -1647,15 +1473,15 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             return;
         }
 
-        IReadOnlyList<LeadDto>? leadsToPass = _leadsLoaded ? _leads : null;
-        int? preselectedLeadId = (_cmbLeadFilter.SelectedItem as LeadFilterOption)?.LeadId;
+        IReadOnlyList<LeadDto>? leadsToPass = _controller.LeadsLoaded ? _controller.Leads : null;
+        int? preselectedLeadId = (_cmbLeadFilter.SelectedItem as FollowUpLeadFilterOption)?.LeadId;
 
-        using var dialog = new FollowUpEditorDialog(_api, leadsToPass, preselectedLeadId);
+        using var dialog = new FollowUpEditorDialog(_controller, leadsToPass, preselectedLeadId);
         if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !IsDisposed)
         {
             var saved = dialog.SavedFollowUp;
             await LoadAgendaAsync(selectFollowUpIdAfterLoad: saved?.FollowUpActivityId);
-            if (!_hasLoadError && saved is not null)
+            if (!_controller.HasLoadError && saved is not null)
             {
                 ShowBanner($"Scheduled follow-up '{saved.Title}'.", BannerKind.Success, showRetry: false);
             }
@@ -1675,12 +1501,12 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             return;
         }
 
-        using var dialog = new FollowUpEditorDialog(_api, selected);
+        using var dialog = new FollowUpEditorDialog(_controller, selected);
         if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !IsDisposed)
         {
             var saved = dialog.SavedFollowUp;
             await LoadAgendaAsync(selectFollowUpIdAfterLoad: saved?.FollowUpActivityId ?? selected.FollowUpActivityId);
-            if (!_hasLoadError && saved is not null)
+            if (!_controller.HasLoadError && saved is not null)
             {
                 ShowBanner($"Updated follow-up '{saved.Title}' ({saved.Status}).", BannerKind.Success, showRetry: false);
             }
@@ -1718,15 +1544,10 @@ public sealed class FollowUpsView : UserControl, IScrollHost
             }
         }
 
-        FollowUpActivityDto? updated = null;
         await ExecuteMutationAsync(
             $"Updating status to {targetStatus}...",
-            async () =>
-            {
-                updated = await _api.UpdateFollowUpStatusAsync(selected.LeadId, selected.FollowUpActivityId, targetStatus, _viewCts.Token);
-                return updated.FollowUpActivityId;
-            },
-            () => $"Marked '{updated!.Title}' as {updated.Status}.");
+            () => _controller.UpdateFollowUpStatusAsync(selected, targetStatus, _viewCts.Token),
+            clearSelectionOnReload: false);
     }
 
     private async Task DeleteSelectedFollowUpAsync()
@@ -1756,25 +1577,14 @@ public sealed class FollowUpsView : UserControl, IScrollHost
 
         await ExecuteMutationAsync(
             "Deleting follow-up activity...",
-            async () =>
-            {
-                await _api.DeleteFollowUpAsync(selected.LeadId, selected.FollowUpActivityId, _viewCts.Token);
-                if (!IsDisposed && _pageItems.Count <= 1 && _currentPage > 1)
-                {
-                    _currentPage--;
-                }
-
-                return null;
-            },
-            () => $"Deleted follow-up '{selected.Title}'.",
+            () => _controller.DeleteFollowUpAsync(selected, _viewCts.Token),
             clearSelectionOnReload: true);
     }
 
     private async Task ExecuteMutationAsync(
         string progressMessage,
-        Func<Task<int?>> apiOperation,
-        Func<string> successMessage,
-        bool clearSelectionOnReload = false)
+        Func<Task<FollowUpMutationResult>> controllerOperation,
+        bool clearSelectionOnReload)
     {
         _isMutating = true;
         UpdateActionState();
@@ -1782,42 +1592,25 @@ public sealed class FollowUpsView : UserControl, IScrollHost
 
         try
         {
-            var selectFollowUpId = await apiOperation();
-            if (IsDisposed)
+            var result = await controllerOperation();
+            if (IsDisposed || result.WasCanceled || result.SessionExpired)
             {
+                return;
+            }
+
+            if (!result.Succeeded)
+            {
+                ShowBanner(result.ErrorMessage ?? "Follow-up action failed.", BannerKind.Error, showRetry: true);
                 return;
             }
 
             _isMutating = false;
             await LoadAgendaAsync(
-                selectFollowUpIdAfterLoad: clearSelectionOnReload ? null : selectFollowUpId,
+                selectFollowUpIdAfterLoad: clearSelectionOnReload ? null : result.FollowUp?.FollowUpActivityId,
                 clearSelection: clearSelectionOnReload);
-            if (!_hasLoadError && !IsDisposed)
+            if (!_controller.HasLoadError && !IsDisposed && !string.IsNullOrWhiteSpace(result.SuccessMessage))
             {
-                ShowBanner(successMessage(), BannerKind.Success, showRetry: false);
-            }
-        }
-        catch (OperationCanceledException) when (_viewCts.IsCancellationRequested)
-        {
-            // View disposed while mutating follow-up activity.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            if (!IsDisposed)
-            {
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed)
-            {
-                ShowBanner($"Unexpected error: {ex.Message}", BannerKind.Error, showRetry: true);
+                ShowBanner(result.SuccessMessage, BannerKind.Success, showRetry: false);
             }
         }
         finally

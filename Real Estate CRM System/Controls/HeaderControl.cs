@@ -1,4 +1,4 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
 namespace RealEstate.desktop.Controls;
@@ -64,6 +64,7 @@ public sealed class HeaderControl : UserControl
         _menuAccountItem.Text = string.IsNullOrWhiteSpace(role)
             ? displayName
             : $"{displayName} ({role})";
+        PerformLayout();
     }
 
     /// <summary>Moves keyboard focus to the search field (Ctrl+K).</summary>
@@ -90,7 +91,8 @@ public sealed class HeaderControl : UserControl
         int centerY = Height / 2;
         int right = Width - this.Px(Theme.Spacing.Page);
 
-        _profile.Size = new Size(this.Px(192), this.Px(44));
+        int profileW = Math.Min(_profile.GetRecommendedWidth(), Math.Max(this.Px(180), Width / 3));
+        _profile.Size = new Size(profileW, this.Px(44));
         _profile.Location = new Point(right - _profile.Width, centerY - _profile.Height / 2);
         right = _profile.Left - this.Px(14);
 

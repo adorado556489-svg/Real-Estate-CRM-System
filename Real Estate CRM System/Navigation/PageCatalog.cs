@@ -14,9 +14,11 @@ public enum AppPage
     Sales,
     Payments,
     Commissions,
+    Loyalty,
     Reports,
     ArchivedRecords,
     Agents,
+    DocumentReview,
     AuditLogs,
     Settings,
 }
@@ -64,8 +66,12 @@ public static class PageCatalog
             "Record customer payments and review deal balances and payment history.", Glyphs.Payments),
         new(AppPage.Commissions, "Commissions", ManagementSection,
             "Manage commission rates and track earned agent commissions.", Glyphs.Commissions),
+        new(AppPage.Loyalty, "Loyalty & Promotions", ManagementSection,
+            "Tier benefits, promotions, and customer redemptions.", Glyphs.Loyalty),
         new(AppPage.Agents, "Agents & Users", ManagementSection,
             "Manage company agent accounts, roles and directory access.", Glyphs.Agents, AdminOnly: true),
+        new(AppPage.DocumentReview, "Document Review", ManagementSection,
+            "Review and verify submitted customer and property documents.", Glyphs.DocumentReview, AdminOnly: true),
         new(AppPage.ArchivedRecords, "Archived Records", ManagementSection,
             "Review archived records and restore eligible items.", Glyphs.ArchivedRecords),
 
@@ -82,6 +88,11 @@ public static class PageCatalog
 
     public static IReadOnlyList<PageInfo> GetForRole(string? role)
     {
+        if (IsSuperAdminRole(role))
+        {
+            return Array.Empty<PageInfo>();
+        }
+
         bool isAdmin = IsAdminRole(role);
         return All
             .Where(page => !page.AdminOnly || isAdmin)
@@ -90,10 +101,18 @@ public static class PageCatalog
 
     public static bool CanAccess(AppPage page, string? role)
     {
+        if (IsSuperAdminRole(role))
+        {
+            return false;
+        }
+
         var info = Get(page);
         return !info.AdminOnly || IsAdminRole(role);
     }
 
     private static bool IsAdminRole(string? role) =>
         string.Equals(role?.Trim(), "Admin", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSuperAdminRole(string? role) =>
+        string.Equals(role?.Trim(), "SuperAdmin", StringComparison.OrdinalIgnoreCase);
 }

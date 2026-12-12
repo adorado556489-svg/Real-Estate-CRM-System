@@ -36,6 +36,26 @@ namespace RealEstate.infrastructure.data
 
         public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
+        public DbSet<CustomerDocument> CustomerDocuments => Set<CustomerDocument>();
+
+        public DbSet<CustomerDocumentVersion> CustomerDocumentVersions => Set<CustomerDocumentVersion>();
+
+        public DbSet<CustomerDocumentReviewHistory> CustomerDocumentReviewHistories => Set<CustomerDocumentReviewHistory>();
+
+        public DbSet<LoyaltyTierConfig> LoyaltyTierConfigs => Set<LoyaltyTierConfig>();
+
+        public DbSet<CustomerLoyaltyProfile> CustomerLoyaltyProfiles => Set<CustomerLoyaltyProfile>();
+
+        public DbSet<CustomerLoyaltyHistory> CustomerLoyaltyHistories => Set<CustomerLoyaltyHistory>();
+
+        public DbSet<LoyaltyRecalculationRequest> LoyaltyRecalculationRequests => Set<LoyaltyRecalculationRequest>();
+
+        public DbSet<LoyaltyTierBenefit> LoyaltyTierBenefits => Set<LoyaltyTierBenefit>();
+
+        public DbSet<Promotion> Promotions => Set<Promotion>();
+
+        public DbSet<CustomerBenefitRedemption> CustomerBenefitRedemptions => Set<CustomerBenefitRedemption>();
+
         public DbSet<RecordCodeSequence> RecordCodeSequences => Set<RecordCodeSequence>();
 
         public TenantCRMdbContext(
@@ -92,12 +112,24 @@ namespace RealEstate.infrastructure.data
                 entity.Property(x => x.RejectionReason)
                     .HasMaxLength(1000);
 
+                entity.Property(x => x.RequiresRepresentativeAuthorization)
+                    .HasDefaultValue(false)
+                    .ValueGeneratedNever();
+
+                entity.HasOne(x => x.SellerLead)
+                    .WithMany(x => x.SellerProperties)
+                    .HasForeignKey(x => x.SellerLeadId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
                 entity.HasIndex(x => x.PropertyCode)
                     .IsUnique();
 
                 entity.HasIndex(x => x.ListingStatus);
 
                 entity.HasIndex(x => x.AssignedAgentUserId);
+
+                entity.HasIndex(x => x.SellerLeadId)
+                    .HasDatabaseName("IX_Properties_SellerLeadId");
 
                 entity.ToTable(t =>
                 {
@@ -146,9 +178,18 @@ namespace RealEstate.infrastructure.data
                 entity.Property(x => x.Notes)
                     .HasMaxLength(1000);
 
+                entity.Property(x => x.ReferralNotes)
+                    .HasMaxLength(500);
+
                 // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
                 entity.Property(x => x.AssignedAgentUserId)
                     .HasMaxLength(450);
+
+                entity.HasOne(x => x.ReferredByCustomer)
+                    .WithMany(x => x.ReferredLeads)
+                    .HasForeignKey(x => x.ReferredByCustomerId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired(false);
 
                 entity.HasIndex(x => x.LeadCode)
                     .IsUnique();
@@ -156,6 +197,9 @@ namespace RealEstate.infrastructure.data
                 entity.HasIndex(x => new { x.LeadType, x.Status });
 
                 entity.HasIndex(x => x.AssignedAgentUserId);
+
+                entity.HasIndex(x => x.ReferredByCustomerId)
+                    .HasDatabaseName("IX_Leads_ReferredByCustomerId");
 
                 entity.ToTable(t =>
                 {
@@ -166,6 +210,14 @@ namespace RealEstate.infrastructure.data
                     t.HasCheckConstraint(
                         "CK_Leads_Status",
                         "[Status] IN (N'New', N'Contacted', N'Qualified', N'Closed', N'Lost')");
+
+                    t.HasCheckConstraint(
+                        "CK_Leads_ReferralNotes_NotBlankWhenPresent",
+                        "[ReferralNotes] IS NULL OR LEN(LTRIM(RTRIM([ReferralNotes]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_Leads_ReferralNotes_RequiresReferrer",
+                        "[ReferralNotes] IS NULL OR [ReferredByCustomerId] IS NOT NULL");
                 });
             });
 
@@ -610,6 +662,13 @@ namespace RealEstate.infrastructure.data
 
                 entity.Property(x => x.FinancingType)
                     .HasMaxLength(50);
+
+                entity.Property(x => x.RequiresSourceOfFundsVerification)
+                    .HasDefaultValue(false)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.RequiredAdditionalDocumentTypes)
+                    .HasMaxLength(200);
 
                 entity.Property(x => x.ProposedClosingDate)
                     .HasColumnType("date");
@@ -1142,6 +1201,981 @@ namespace RealEstate.infrastructure.data
                     t.HasCheckConstraint(
                         "CK_RecordCodeSequences_LastNumber_NonNegative",
                         "[LastNumber] >= 0");
+                });
+            });
+
+            builder.Entity<CustomerDocument>(entity =>
+            {
+                entity.HasKey(x => x.CustomerDocumentId);
+
+                entity.Property(x => x.DocumentCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.DocumentType)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.Status)
+                    .HasMaxLength(30)
+                    .IsRequired()
+                    .HasDefaultValue(CustomerDocumentStatuses.PendingReview);
+
+                entity.Property(x => x.CurrentVersionNumber)
+                    .HasDefaultValue(1)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.OriginalFileName)
+                    .HasMaxLength(255)
+                    .IsRequired();
+
+                entity.Property(x => x.StoredFileKey)
+                    .HasMaxLength(500)
+                    .IsRequired();
+
+                entity.Property(x => x.ContentType)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.Sha256Hash)
+                    .HasMaxLength(64)
+                    .IsRequired();
+
+                entity.Property(x => x.SecurityScanStatus)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(DocumentSecurityScanStatuses.Passed);
+
+                entity.Property(x => x.SecurityScannedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.ExpirationDate)
+                    .HasColumnType("date");
+
+                entity.Property(x => x.SubmissionNotes)
+                    .HasMaxLength(1000);
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.UploadedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.UploadedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.ReviewedByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.ReviewedAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.ReviewReason)
+                    .HasMaxLength(1000);
+
+                entity.Property(x => x.ReviewNotes)
+                    .HasMaxLength(1000);
+
+                entity.Property(x => x.RetentionExpiresAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.IsDisposed)
+                    .HasDefaultValue(false)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.DisposedAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.CreatedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.UpdatedAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.HasOne(x => x.Lead)
+                    .WithMany(x => x.Documents)
+                    .HasForeignKey(x => x.LeadId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasOne(x => x.Property)
+                    .WithMany(x => x.Documents)
+                    .HasForeignKey(x => x.PropertyId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => x.DocumentCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerDocuments_DocumentCode");
+
+                entity.HasIndex(x => new { x.LeadId, x.DocumentType })
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerDocuments_LeadId_DocumentType_NullProperty")
+                    .HasFilter("[PropertyId] IS NULL");
+
+                entity.HasIndex(x => new { x.LeadId, x.PropertyId, x.DocumentType })
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerDocuments_LeadId_PropertyId_DocumentType")
+                    .HasFilter("[PropertyId] IS NOT NULL");
+
+                entity.HasIndex(x => new { x.Status, x.UploadedAtUtc })
+                    .HasDatabaseName("IX_CustomerDocuments_Status_UploadedAtUtc");
+
+                entity.HasIndex(x => x.LeadId)
+                    .HasDatabaseName("IX_CustomerDocuments_LeadId");
+
+                entity.HasIndex(x => x.PropertyId)
+                    .HasDatabaseName("IX_CustomerDocuments_PropertyId");
+
+                entity.HasIndex(x => x.RetentionExpiresAtUtc)
+                    .HasDatabaseName("IX_CustomerDocuments_RetentionExpiresAtUtc");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocuments_DocumentCode_NotBlank",
+                        "LEN(LTRIM(RTRIM([DocumentCode]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocuments_Status",
+                        "[Status] IN (N'PendingReview', N'Approved', N'Rejected', N'ReplacementRequired')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocuments_DocumentType",
+                        "[DocumentType] IN (N'GovernmentId', N'ProofOfIncomeOrFunds', N'TaxIdentificationDocument', N'BuyerIntentForm', N'ProofOfOwnershipTitle', N'AuthorityToSell', N'TaxDeclarationOrReceipt', N'SpaOrCorporateAuthorization')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocuments_ScopeConsistency",
+                        "(([DocumentType] IN (N'GovernmentId', N'ProofOfIncomeOrFunds', N'TaxIdentificationDocument', N'BuyerIntentForm') AND [PropertyId] IS NULL) OR ([DocumentType] IN (N'ProofOfOwnershipTitle', N'AuthorityToSell', N'TaxDeclarationOrReceipt', N'SpaOrCorporateAuthorization') AND [PropertyId] IS NOT NULL))");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocuments_SecurityScanStatus",
+                        "[SecurityScanStatus] IN (N'Passed', N'Rejected')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocuments_FileSizeBytes_Positive",
+                        "[FileSizeBytes] > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocuments_CurrentVersionNumber_Positive",
+                        "[CurrentVersionNumber] >= 1");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocuments_RequiredStrings_NotBlank",
+                        "LEN(LTRIM(RTRIM([OriginalFileName]))) > 0 AND LEN(LTRIM(RTRIM([StoredFileKey]))) > 0 AND LEN(LTRIM(RTRIM([ContentType]))) > 0 AND LEN(LTRIM(RTRIM([Sha256Hash]))) > 0 AND LEN(LTRIM(RTRIM([UploadedByUserId]))) > 0");
+                });
+            });
+
+            builder.Entity<CustomerDocumentVersion>(entity =>
+            {
+                entity.HasKey(x => x.CustomerDocumentVersionId);
+
+                entity.Property(x => x.OriginalFileName)
+                    .HasMaxLength(255)
+                    .IsRequired();
+
+                entity.Property(x => x.StoredFileKey)
+                    .HasMaxLength(500)
+                    .IsRequired();
+
+                entity.Property(x => x.WrappedEncryptionKey)
+                    .HasMaxLength(1000);
+
+                entity.Property(x => x.ContentType)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.Sha256Hash)
+                    .HasMaxLength(64)
+                    .IsRequired();
+
+                entity.Property(x => x.SecurityScanStatus)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(DocumentSecurityScanStatuses.Passed);
+
+                entity.Property(x => x.SecurityScannedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.ExpirationDate)
+                    .HasColumnType("date");
+
+                entity.Property(x => x.SubmissionNotes)
+                    .HasMaxLength(1000);
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.UploadedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.UploadedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.IsCurrent)
+                    .HasDefaultValue(true)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.SupersededAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.RetentionExpiresAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.IsDisposed)
+                    .HasDefaultValue(false)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.DisposedAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.HasOne(x => x.CustomerDocument)
+                    .WithMany(x => x.Versions)
+                    .HasForeignKey(x => x.CustomerDocumentId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => new { x.CustomerDocumentId, x.VersionNumber })
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerDocumentVersions_DocId_Version");
+
+                entity.HasIndex(x => x.RetentionExpiresAtUtc)
+                    .HasDatabaseName("IX_CustomerDocumentVersions_RetentionExpiresAtUtc");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocumentVersions_VersionNumber_Positive",
+                        "[VersionNumber] >= 1");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocumentVersions_FileSizeBytes_Positive",
+                        "[FileSizeBytes] > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocumentVersions_SecurityScanStatus",
+                        "[SecurityScanStatus] IN (N'Passed', N'Rejected')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocumentVersions_RequiredStrings_NotBlank",
+                        "LEN(LTRIM(RTRIM([OriginalFileName]))) > 0 AND LEN(LTRIM(RTRIM([StoredFileKey]))) > 0 AND LEN(LTRIM(RTRIM([ContentType]))) > 0 AND LEN(LTRIM(RTRIM([Sha256Hash]))) > 0 AND LEN(LTRIM(RTRIM([UploadedByUserId]))) > 0");
+                });
+            });
+
+            builder.Entity<CustomerDocumentReviewHistory>(entity =>
+            {
+                entity.HasKey(x => x.CustomerDocumentReviewHistoryId);
+
+                entity.Property(x => x.Action)
+                    .HasMaxLength(40)
+                    .IsRequired();
+
+                entity.Property(x => x.FromStatus)
+                    .HasMaxLength(30);
+
+                entity.Property(x => x.ToStatus)
+                    .HasMaxLength(30)
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.ActorUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.ActorDisplayName)
+                    .HasMaxLength(200)
+                    .IsRequired();
+
+                entity.Property(x => x.ActorRole)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.Reason)
+                    .HasMaxLength(1000);
+
+                entity.Property(x => x.Notes)
+                    .HasMaxLength(1000);
+
+                entity.Property(x => x.CreatedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.HasOne(x => x.CustomerDocument)
+                    .WithMany(x => x.ReviewHistory)
+                    .HasForeignKey(x => x.CustomerDocumentId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => new { x.CustomerDocumentId, x.CreatedAtUtc })
+                    .HasDatabaseName("IX_CustomerDocumentReviewHistories_DocId_CreatedAtUtc");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocumentReviewHistories_Action",
+                        "[Action] IN (N'Submitted', N'Replaced', N'Approved', N'Rejected', N'ReplacementRequested')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocumentReviewHistories_VersionNumber_Positive",
+                        "[VersionNumber] >= 1");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerDocumentReviewHistories_RequiredStrings_NotBlank",
+                        "LEN(LTRIM(RTRIM([ActorUserId]))) > 0 AND LEN(LTRIM(RTRIM([ActorDisplayName]))) > 0 AND LEN(LTRIM(RTRIM([ActorRole]))) > 0 AND LEN(LTRIM(RTRIM([ToStatus]))) > 0");
+                });
+            });
+
+            builder.Entity<LoyaltyTierConfig>(entity =>
+            {
+                entity.HasKey(x => x.LoyaltyTierConfigId);
+
+                entity.Property(x => x.TierCode)
+                    .HasMaxLength(20)
+                    .IsRequired();
+
+                entity.Property(x => x.TierName)
+                    .HasMaxLength(60)
+                    .IsRequired();
+
+                entity.Property(x => x.TierRank)
+                    .IsRequired();
+
+                entity.Property(x => x.MinimumCompletedPurchases)
+                    .IsRequired();
+
+                entity.Property(x => x.MinimumVerifiedTransactionValue)
+                    .HasPrecision(18, 2);
+
+                entity.Property(x => x.IsActive)
+                    .HasDefaultValue(true)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.CreatedAt)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.UpdatedAt)
+                    .HasColumnType("datetime2");
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.CreatedByUserId)
+                    .HasMaxLength(450);
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.UpdatedByUserId)
+                    .HasMaxLength(450);
+
+                entity.HasIndex(x => x.TierCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_LoyaltyTierConfigs_TierCode");
+
+                entity.HasIndex(x => x.TierRank)
+                    .IsUnique()
+                    .HasDatabaseName("UX_LoyaltyTierConfigs_TierRank");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierConfigs_TierCode",
+                        "[TierCode] IN (N'Silver', N'Gold', N'Platinum')");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierConfigs_TierRank",
+                        "[TierRank] IN (1, 2, 3)");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierConfigs_MinPurchases",
+                        "[MinimumCompletedPurchases] >= 1");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierConfigs_MinValue",
+                        "[MinimumVerifiedTransactionValue] >= 0");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierConfigs_TierName_NotBlank",
+                        "LEN(LTRIM(RTRIM([TierName]))) > 0");
+                });
+            });
+
+            builder.Entity<CustomerLoyaltyProfile>(entity =>
+            {
+                entity.HasKey(x => x.CustomerLoyaltyProfileId);
+
+                entity.Property(x => x.CompletedPurchasesCount)
+                    .HasDefaultValue(0)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.VerifiedTransactionValue)
+                    .HasPrecision(18, 2)
+                    .HasDefaultValue(0m)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.QualifiedAt)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.LastEvaluatedAt)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.CreatedAt)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.UpdatedAt)
+                    .HasColumnType("datetime2");
+
+                entity.HasOne(x => x.Customer)
+                    .WithOne(x => x.LoyaltyProfile)
+                    .HasForeignKey<CustomerLoyaltyProfile>(x => x.CustomerId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasOne(x => x.CurrentTierConfig)
+                    .WithMany(x => x.Profiles)
+                    .HasForeignKey(x => x.CurrentTierConfigId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => x.CustomerId)
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerLoyaltyProfiles_CustomerId");
+
+                entity.HasIndex(x => x.CurrentTierConfigId)
+                    .HasDatabaseName("IX_CustomerLoyaltyProfiles_CurrentTierConfigId");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_CustomerLoyaltyProfiles_Purchases_NonNegative",
+                        "[CompletedPurchasesCount] >= 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerLoyaltyProfiles_Value_NonNegative",
+                        "[VerifiedTransactionValue] >= 0");
+                });
+            });
+
+            builder.Entity<CustomerLoyaltyHistory>(entity =>
+            {
+                entity.HasKey(x => x.CustomerLoyaltyHistoryId);
+
+                entity.Property(x => x.FromTierCode)
+                    .HasMaxLength(20)
+                    .IsRequired();
+
+                entity.Property(x => x.ToTierCode)
+                    .HasMaxLength(20)
+                    .IsRequired();
+
+                entity.Property(x => x.VerifiedTransactionValue)
+                    .HasPrecision(18, 2);
+
+                entity.Property(x => x.TriggerSource)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.TriggerReferenceId)
+                    .HasMaxLength(100);
+
+                entity.Property(x => x.ChangedAt)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No foreign key across databases.
+                entity.Property(x => x.ChangedByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.Notes)
+                    .HasMaxLength(500);
+
+                entity.HasOne(x => x.Customer)
+                    .WithMany(x => x.LoyaltyHistory)
+                    .HasForeignKey(x => x.CustomerId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => new { x.CustomerId, x.ChangedAt })
+                    .HasDatabaseName("IX_CustomerLoyaltyHistories_CustomerId_ChangedAt");
+
+                entity.ToTable(t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_CustomerLoyaltyHistories_FromTierCode",
+                        "[FromTierCode] IN (N'NotApplicable', N'Standard', N'Silver', N'Gold', N'Platinum')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerLoyaltyHistories_ToTierCode",
+                        "[ToTierCode] IN (N'NotApplicable', N'Standard', N'Silver', N'Gold', N'Platinum')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerLoyaltyHistories_Purchases_NonNegative",
+                        "[CompletedPurchasesCount] >= 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerLoyaltyHistories_Value_NonNegative",
+                        "[VerifiedTransactionValue] >= 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerLoyaltyHistories_TriggerSource_NotBlank",
+                        "LEN(LTRIM(RTRIM([TriggerSource]))) > 0");
+                });
+            });
+
+            builder.Entity<LoyaltyRecalculationRequest>(entity =>
+            {
+                entity.HasKey(x => x.LoyaltyRecalculationRequestId);
+
+                entity.Property(x => x.Scope)
+                    .HasMaxLength(20)
+                    .IsRequired();
+
+                entity.Property(x => x.DedupKey)
+                    .HasMaxLength(100)
+                    .IsRequired();
+
+                entity.Property(x => x.Status)
+                    .HasMaxLength(20)
+                    .HasDefaultValue(LoyaltyRecalculationRequestStatuses.Pending)
+                    .IsRequired();
+
+                entity.Property(x => x.TriggerSource)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.TriggerReferenceId)
+                    .HasMaxLength(100);
+
+                entity.Property(x => x.RequestedByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.Notes)
+                    .HasMaxLength(500);
+
+                entity.Property(x => x.AttemptCount)
+                    .HasDefaultValue(0)
+                    .IsRequired();
+
+                entity.Property(x => x.LastError)
+                    .HasMaxLength(500);
+
+                entity.Property(x => x.ClaimToken);
+
+                entity.Property(x => x.LockedUntilUtc);
+
+                entity.Property(x => x.RowVersion)
+                    .IsRowVersion()
+                    .IsConcurrencyToken();
+
+                entity.Property(x => x.RequestedAt)
+                    .IsRequired();
+
+                entity.HasOne(x => x.Customer)
+                    .WithMany()
+                    .HasForeignKey(x => x.CustomerId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired(false);
+
+                entity.HasOne(x => x.Lead)
+                    .WithMany()
+                    .HasForeignKey(x => x.LeadId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired(false);
+
+                entity.HasIndex(x => x.DedupKey)
+                    .IsUnique()
+                    .HasFilter("[Status] IN (N'Pending', N'Failed')")
+                    .HasDatabaseName("UX_LoyaltyRecalculationRequests_ActiveDedupKey");
+
+                entity.HasIndex(x => x.Scope)
+                    .IsUnique()
+                    .HasFilter("[Scope] = N'TenantAll' AND [Status] = N'Processing'")
+                    .HasDatabaseName("UX_LoyaltyRecalculationRequests_SingleProcessingTenantAll");
+
+                entity.HasIndex(x => new { x.Status, x.RequestedAt })
+                    .HasDatabaseName("IX_LoyaltyRecalculationRequests_Status_RequestedAt");
+
+                entity.HasIndex(x => new { x.Status, x.LockedUntilUtc })
+                    .HasDatabaseName("IX_LoyaltyRecalculationRequests_Status_LockedUntilUtc");
+
+                entity.ToTable("LoyaltyRecalculationRequests", t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyRecalculationRequests_Scope",
+                        "[Scope] IN (N'Customer', N'Lead', N'TenantAll')");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyRecalculationRequests_Status",
+                        "[Status] IN (N'Pending', N'Processing', N'Failed', N'Completed', N'Superseded')");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyRecalculationRequests_ProcessingLease",
+                        "([Status] = N'Processing' AND [ClaimToken] IS NOT NULL AND [LockedUntilUtc] IS NOT NULL) OR ([Status] <> N'Processing' AND [ClaimToken] IS NULL AND [LockedUntilUtc] IS NULL)");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyRecalculationRequests_CompletedAt",
+                        "([Status] = N'Completed' AND [CompletedAt] IS NOT NULL) OR ([Status] <> N'Completed' AND [CompletedAt] IS NULL)");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyRecalculationRequests_AttemptCount",
+                        "[AttemptCount] >= 0");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyRecalculationRequests_DedupKey_NotBlank",
+                        "LEN(LTRIM(RTRIM([DedupKey]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyRecalculationRequests_TriggerSource_NotBlank",
+                        "LEN(LTRIM(RTRIM([TriggerSource]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyRecalculationRequests_Target",
+                        "([Scope] = N'Customer' AND [CustomerId] IS NOT NULL AND [LeadId] IS NULL) OR ([Scope] = N'Lead' AND [LeadId] IS NOT NULL AND [CustomerId] IS NULL) OR ([Scope] = N'TenantAll' AND [CustomerId] IS NULL AND [LeadId] IS NULL)");
+                });
+            });
+
+            builder.Entity<LoyaltyTierBenefit>(entity =>
+            {
+                entity.HasKey(x => x.LoyaltyTierBenefitId);
+
+                entity.Property(x => x.BenefitCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.Title)
+                    .HasMaxLength(120)
+                    .IsRequired();
+
+                entity.Property(x => x.Description)
+                    .HasMaxLength(1000)
+                    .IsRequired();
+
+                entity.Property(x => x.Category)
+                    .HasMaxLength(40)
+                    .IsRequired();
+
+                entity.Property(x => x.IncludeHigherTiers)
+                    .HasDefaultValue(false)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.RedemptionLimitType)
+                    .HasMaxLength(30)
+                    .IsRequired();
+
+                entity.Property(x => x.ValidFromUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.ValidUntilUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.IsActive)
+                    .HasDefaultValue(true)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.DisplayOrder)
+                    .HasDefaultValue(0)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.CreatedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No cross-database foreign key.
+                entity.Property(x => x.CreatedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.UpdatedAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.UpdatedByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.RowVersion)
+                    .IsRowVersion()
+                    .IsConcurrencyToken();
+
+                entity.HasOne(x => x.LoyaltyTierConfig)
+                    .WithMany(x => x.Benefits)
+                    .HasForeignKey(x => x.LoyaltyTierConfigId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasIndex(x => x.BenefitCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_LoyaltyTierBenefits_BenefitCode");
+
+                entity.HasIndex(x => new { x.LoyaltyTierConfigId, x.IsActive, x.DisplayOrder })
+                    .HasDatabaseName("IX_LoyaltyTierBenefits_Tier_Active_DisplayOrder");
+
+                entity.ToTable("LoyaltyTierBenefits", t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierBenefits_Category",
+                        "[Category] IN (N'ServicePrivilege', N'ConsultationAssistance', N'DocumentationAssistance', N'PartnerDiscount', N'ReferralPerk', N'ExclusiveOffer')");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierBenefits_RedemptionLimitType",
+                        "[RedemptionLimitType] IN (N'Unlimited', N'OncePerCustomer', N'MaxPerCustomer', N'OncePerYear')");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierBenefits_MaxRedemptions",
+                        "([RedemptionLimitType] = N'MaxPerCustomer' AND [MaxRedemptionsPerCustomer] IS NOT NULL AND [MaxRedemptionsPerCustomer] >= 1) OR ([RedemptionLimitType] <> N'MaxPerCustomer' AND [MaxRedemptionsPerCustomer] IS NULL)");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierBenefits_ValidityWindow",
+                        "[ValidFromUtc] IS NULL OR [ValidUntilUtc] IS NULL OR [ValidUntilUtc] > [ValidFromUtc]");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierBenefits_DisplayOrder_NonNegative",
+                        "[DisplayOrder] >= 0");
+
+                    t.HasCheckConstraint(
+                        "CK_LoyaltyTierBenefits_RequiredStrings_NotBlank",
+                        "LEN(LTRIM(RTRIM([BenefitCode]))) > 0 AND LEN(LTRIM(RTRIM([Title]))) > 0 AND LEN(LTRIM(RTRIM([Description]))) > 0 AND LEN(LTRIM(RTRIM([CreatedByUserId]))) > 0");
+                });
+            });
+
+            builder.Entity<Promotion>(entity =>
+            {
+                entity.HasKey(x => x.PromotionId);
+
+                entity.Property(x => x.PromotionCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.Title)
+                    .HasMaxLength(150)
+                    .IsRequired();
+
+                entity.Property(x => x.Description)
+                    .HasMaxLength(1500)
+                    .IsRequired();
+
+                entity.Property(x => x.Category)
+                    .HasMaxLength(40)
+                    .IsRequired();
+
+                entity.Property(x => x.TargetAudience)
+                    .HasMaxLength(40)
+                    .IsRequired();
+
+                entity.Property(x => x.AllowedTierCodes)
+                    .HasMaxLength(100);
+
+                entity.Property(x => x.StartAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.EndAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                entity.Property(x => x.Status)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(PromotionStatuses.Draft);
+
+                entity.Property(x => x.CurrentRedemptionCount)
+                    .HasDefaultValue(0)
+                    .ValueGeneratedNever();
+
+                entity.Property(x => x.TermsAndConditions)
+                    .HasMaxLength(1500);
+
+                entity.Property(x => x.CreatedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No cross-database foreign key.
+                entity.Property(x => x.CreatedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.UpdatedAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.UpdatedByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.RowVersion)
+                    .IsRowVersion()
+                    .IsConcurrencyToken();
+
+                entity.HasIndex(x => x.PromotionCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_Promotions_PromotionCode");
+
+                entity.HasIndex(x => new { x.Status, x.StartAtUtc, x.EndAtUtc })
+                    .HasDatabaseName("IX_Promotions_Status_Window");
+
+                entity.ToTable("Promotions", t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_Promotions_Category",
+                        "[Category] IN (N'ReturnBuyerOffer', N'LoyaltyExclusive', N'ReferralCampaign', N'ServicePrivilege', N'PartnerDiscount', N'SeasonalOffer')");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_TargetAudience",
+                        "[TargetAudience] IN (N'AllActiveBuyers', N'SpecificLoyaltyTiers', N'FirstTimeBuyers', N'RepeatBuyers', N'ReferredBuyers')");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_AllowedTierCodes",
+                        "([TargetAudience] = N'SpecificLoyaltyTiers' AND [AllowedTierCodes] IS NOT NULL AND LEN(LTRIM(RTRIM([AllowedTierCodes]))) > 0) OR ([TargetAudience] <> N'SpecificLoyaltyTiers' AND [AllowedTierCodes] IS NULL)");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_Status",
+                        "[Status] IN (N'Draft', N'Active', N'Paused', N'Ended', N'Archived')");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_DateWindow",
+                        "[EndAtUtc] > [StartAtUtc]");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_GlobalLimit",
+                        "[GlobalRedemptionLimit] IS NULL OR [GlobalRedemptionLimit] >= 1");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_PerCustomerLimit",
+                        "[PerCustomerRedemptionLimit] IS NULL OR [PerCustomerRedemptionLimit] >= 1");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_PerCustomerLimit_Leq_GlobalLimit",
+                        "[GlobalRedemptionLimit] IS NULL OR [PerCustomerRedemptionLimit] IS NULL OR [PerCustomerRedemptionLimit] <= [GlobalRedemptionLimit]");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_CurrentRedemptionCount",
+                        "[CurrentRedemptionCount] >= 0 AND ([GlobalRedemptionLimit] IS NULL OR [CurrentRedemptionCount] <= [GlobalRedemptionLimit])");
+
+                    t.HasCheckConstraint(
+                        "CK_Promotions_RequiredStrings_NotBlank",
+                        "LEN(LTRIM(RTRIM([PromotionCode]))) > 0 AND LEN(LTRIM(RTRIM([Title]))) > 0 AND LEN(LTRIM(RTRIM([Description]))) > 0 AND LEN(LTRIM(RTRIM([CreatedByUserId]))) > 0");
+                });
+            });
+
+            builder.Entity<CustomerBenefitRedemption>(entity =>
+            {
+                entity.HasKey(x => x.CustomerBenefitRedemptionId);
+
+                entity.Property(x => x.RedemptionCode)
+                    .HasMaxLength(50)
+                    .IsRequired();
+
+                entity.Property(x => x.TierCodeSnapshot)
+                    .HasMaxLength(20)
+                    .IsRequired();
+
+                entity.Property(x => x.BenefitOrPromotionTitleSnapshot)
+                    .HasMaxLength(150)
+                    .IsRequired();
+
+                entity.Property(x => x.Status)
+                    .HasMaxLength(20)
+                    .IsRequired()
+                    .HasDefaultValue(CustomerBenefitRedemptionStatuses.Recorded);
+
+                entity.Property(x => x.IdempotencyKey)
+                    .HasMaxLength(100);
+
+                entity.Property(x => x.RecordedAtUtc)
+                    .HasColumnType("datetime2")
+                    .IsRequired();
+
+                // Same size as AspNetUsers.Id in MasterCRM. No cross-database foreign key.
+                entity.Property(x => x.RecordedByUserId)
+                    .HasMaxLength(450)
+                    .IsRequired();
+
+                entity.Property(x => x.FulfilledAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.FulfilledByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.VoidedAtUtc)
+                    .HasColumnType("datetime2");
+
+                entity.Property(x => x.VoidedByUserId)
+                    .HasMaxLength(450);
+
+                entity.Property(x => x.VoidReason)
+                    .HasMaxLength(500);
+
+                entity.Property(x => x.Notes)
+                    .HasMaxLength(1000);
+
+                entity.Property(x => x.RowVersion)
+                    .IsRowVersion()
+                    .IsConcurrencyToken();
+
+                entity.HasOne(x => x.Customer)
+                    .WithMany(x => x.BenefitRedemptions)
+                    .HasForeignKey(x => x.CustomerId)
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                entity.HasOne(x => x.LoyaltyTierBenefit)
+                    .WithMany(x => x.Redemptions)
+                    .HasForeignKey(x => x.LoyaltyTierBenefitId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired(false);
+
+                entity.HasOne(x => x.Promotion)
+                    .WithMany(x => x.Redemptions)
+                    .HasForeignKey(x => x.PromotionId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired(false);
+
+                entity.HasOne(x => x.SalesOpportunity)
+                    .WithMany()
+                    .HasForeignKey(x => x.SalesOpportunityId)
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired(false);
+
+                entity.HasIndex(x => x.RedemptionCode)
+                    .IsUnique()
+                    .HasDatabaseName("UX_CustomerBenefitRedemptions_RedemptionCode");
+
+                entity.HasIndex(x => new { x.CustomerId, x.IdempotencyKey })
+                    .IsUnique()
+                    .HasFilter("[IdempotencyKey] IS NOT NULL")
+                    .HasDatabaseName("UX_CustomerBenefitRedemptions_CustomerId_IdempotencyKey");
+
+                entity.HasIndex(x => new { x.CustomerId, x.RecordedAtUtc })
+                    .HasDatabaseName("IX_CustomerBenefitRedemptions_CustomerId_RecordedAtUtc");
+
+                entity.HasIndex(x => new { x.PromotionId, x.CustomerId, x.Status })
+                    .HasDatabaseName("IX_CustomerBenefitRedemptions_PromotionId_CustomerId_Status");
+
+                entity.HasIndex(x => new { x.LoyaltyTierBenefitId, x.CustomerId, x.Status })
+                    .HasDatabaseName("IX_CustomerBenefitRedemptions_BenefitId_CustomerId_Status");
+
+                entity.HasIndex(x => x.SalesOpportunityId)
+                    .HasDatabaseName("IX_CustomerBenefitRedemptions_SalesOpportunityId");
+
+                entity.ToTable("CustomerBenefitRedemptions", t =>
+                {
+                    t.HasCheckConstraint(
+                        "CK_CustomerBenefitRedemptions_ExactlyOneTarget",
+                        "(([LoyaltyTierBenefitId] IS NOT NULL AND [PromotionId] IS NULL) OR ([LoyaltyTierBenefitId] IS NULL AND [PromotionId] IS NOT NULL))");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerBenefitRedemptions_Status",
+                        "[Status] IN (N'Recorded', N'Fulfilled', N'Voided')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerBenefitRedemptions_TierCodeSnapshot",
+                        "[TierCodeSnapshot] IN (N'Standard', N'Silver', N'Gold', N'Platinum')");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerBenefitRedemptions_IdempotencyKey_NotBlank",
+                        "[IdempotencyKey] IS NULL OR LEN(LTRIM(RTRIM([IdempotencyKey]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerBenefitRedemptions_RequiredStrings_NotBlank",
+                        "LEN(LTRIM(RTRIM([RedemptionCode]))) > 0 AND LEN(LTRIM(RTRIM([BenefitOrPromotionTitleSnapshot]))) > 0 AND LEN(LTRIM(RTRIM([RecordedByUserId]))) > 0");
+
+                    t.HasCheckConstraint(
+                        "CK_CustomerBenefitRedemptions_StatusAudit",
+                        "([Status] = N'Recorded' AND [FulfilledAtUtc] IS NULL AND [FulfilledByUserId] IS NULL AND [VoidedAtUtc] IS NULL AND [VoidedByUserId] IS NULL AND [VoidReason] IS NULL) OR " +
+                        "([Status] = N'Fulfilled' AND [FulfilledAtUtc] IS NOT NULL AND [FulfilledByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([FulfilledByUserId]))) > 0 AND [VoidedAtUtc] IS NULL AND [VoidedByUserId] IS NULL AND [VoidReason] IS NULL) OR " +
+                        "([Status] = N'Voided' AND [FulfilledAtUtc] IS NULL AND [FulfilledByUserId] IS NULL AND [VoidedAtUtc] IS NOT NULL AND [VoidedByUserId] IS NOT NULL AND LEN(LTRIM(RTRIM([VoidedByUserId]))) > 0 AND [VoidReason] IS NOT NULL AND LEN(LTRIM(RTRIM([VoidReason]))) > 0)");
                 });
             });
         }

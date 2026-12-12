@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using RealEstate.api.Auth;
 
@@ -33,6 +34,35 @@ public static class TestJwtHelper
         ArgumentNullException.ThrowIfNull(user);
 
         var token = CreateAccessToken(factory.Services, user);
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
+
+    public static string CreateSuperAdminAccessToken(IServiceProvider services, SeededPlatformSuperAdmin superAdmin)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(superAdmin);
+
+        var jwtService = services.GetRequiredService<IJwtTokenService>();
+        var issued = jwtService.CreateAccessToken(new JwtTokenRequest(
+            superAdmin.UserId,
+            superAdmin.Email,
+            CompanyId: null,
+            superAdmin.Role,
+            superAdmin.SecurityStamp));
+
+        return issued.AccessToken;
+    }
+
+    public static HttpClient CreateSuperAdminClient(
+        WebApplicationFactory<Program> factory,
+        SeededPlatformSuperAdmin superAdmin)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        ArgumentNullException.ThrowIfNull(superAdmin);
+
+        var token = CreateSuperAdminAccessToken(factory.Services, superAdmin);
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return client;

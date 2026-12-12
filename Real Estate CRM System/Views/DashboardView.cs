@@ -1,7 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Text;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
 using RealEstate.desktop.Models;
@@ -18,12 +18,7 @@ namespace RealEstate.desktop.Views;
 /// </summary>
 public sealed class DashboardView : UserControl, IScrollHost
 {
-    private sealed record FilterOption<T>(string Label, T Value)
-    {
-        public override string ToString() => Label;
-    }
-
-    private readonly CrmApiClient _api;
+    private readonly DashboardController _controller;
     private readonly CancellationTokenSource _viewCts = new();
     private CancellationTokenSource? _loadCts;
 
@@ -66,9 +61,6 @@ public sealed class DashboardView : UserControl, IScrollHost
     private readonly List<ActivityRow> _interactionRows = [];
     private readonly List<AppointmentRow> _appointmentRows = [];
 
-    private readonly List<AgentDirectoryItemDto> _agents = [];
-    private readonly HashSet<string> _discoveredPropertyTypes = new(StringComparer.OrdinalIgnoreCase);
-    private DashboardSummaryDto? _lastSummary;
     private int _kpiColumns;
     private int _headerDividerY;
     private int _loadSequence;
@@ -78,10 +70,15 @@ public sealed class DashboardView : UserControl, IScrollHost
     private int _scrollOffset;
 
     public DashboardView(CrmApiClient api)
+        : this(new DashboardController(api))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
 
-        if (_api.Session.IsAdmin)
+    public DashboardView(DashboardController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
+
+        if (_controller.IsAdmin)
         {
             _lblAgentCaption = CreateFilterCaption("Agent");
             _cmbAgentFilter = CreateFilterCombo();
@@ -163,7 +160,7 @@ public sealed class DashboardView : UserControl, IScrollHost
 
     public async Task LoadDashboardAsync()
     {
-        if (_disposed || IsDisposed || Disposing || !_api.Session.IsAuthenticated)
+        if (_disposed || IsDisposed || Disposing || !_controller.IsAuthenticated)
         {
             return;
         }
@@ -195,76 +192,54 @@ public sealed class DashboardView : UserControl, IScrollHost
 
         try
         {
-            var query = new DashboardFilterQuery
-            {
-                DateFrom = resolution.DateFrom,
-                DateTo = resolution.DateTo,
-                AssignedAgentUserId = _api.Session.IsAdmin
-                    ? (_cmbAgentFilter?.SelectedItem as FilterOption<string?>)?.Value
+            var request = new DashboardLoadRequest(
+                GetSelectedDatePreset(),
+                DateOnly.FromDateTime(_dtpFrom.Value.Date),
+                DateOnly.FromDateTime(_dtpTo.Value.Date),
+                _controller.IsAdmin
+                    ? (_cmbAgentFilter?.SelectedItem as DashboardFilterOption<string?>)?.Value
                     : null,
-                PropertyType = (_cmbPropertyType.SelectedItem as FilterOption<string?>)?.Value,
-            };
+                (_cmbPropertyType.SelectedItem as DashboardFilterOption<string?>)?.Value);
 
-            var summary = await _api.GetDashboardSummaryAsync(query, cts.Token);
-            if (_disposed || IsDisposed || cts.IsCancellationRequested || requestSeq != _loadSequence)
+            var result = await _controller.LoadDashboardAsync(request, cts.Token);
+            if (_disposed || IsDisposed || cts.IsCancellationRequested || requestSeq != _loadSequence || result.WasCanceled)
             {
                 return;
             }
 
-            if (summary is null)
+            if (result.SessionExpired)
             {
-                _lastSummary = null;
+                return;
+            }
+
+            if (result.IsValidationError)
+            {
+                _btnRetry.Enabled = false;
+                ShowStatusBanner(result.ErrorMessage ?? "Invalid dashboard date range.", isError: true, showRetry: false);
+                return;
+            }
+
+            if (!result.Succeeded || result.Summary is null)
+            {
                 ApplyUnavailablePlaceholders();
-                ShowStatusBanner("Unable to load dashboard summary: server returned an empty response.", isError: true, showRetry: true);
+                ShowStatusBanner(
+                    string.IsNullOrWhiteSpace(result.ErrorMessage)
+                        ? "Failed to load dashboard summary from the server."
+                        : result.ErrorMessage,
+                    isError: true,
+                    showRetry: true);
                 return;
             }
 
-            _lastSummary = summary;
-            MergeDiscoveredPropertyTypes(summary.AvailablePropertyTypes);
+            if (result.PropertyTypesChanged)
+            {
+                string? selectedType = (_cmbPropertyType.SelectedItem as DashboardFilterOption<string?>)?.Value;
+                PopulatePropertyTypeOptions(selectedType);
+            }
+
             HideStatusBanner();
-            ApplyDashboardSummary(summary);
+            ApplyDashboardSummary(result.Summary);
             LayoutCanvas();
-        }
-        catch (OperationCanceledException) when (_disposed || _viewCts.IsCancellationRequested || cts.IsCancellationRequested)
-        {
-            // Superseded by newer filter selection or view disposed.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            if (requestSeq != _loadSequence)
-            {
-                return;
-            }
-
-            _lastSummary = null;
-            ApplyUnavailablePlaceholders();
-
-            ShowStatusBanner(
-                string.IsNullOrWhiteSpace(ex.Message)
-                    ? "Failed to load dashboard summary from the server."
-                    : ex.Message,
-                isError: true,
-                showRetry: true);
-        }
-        catch (Exception)
-        {
-            if (requestSeq != _loadSequence)
-            {
-                return;
-            }
-
-            _lastSummary = null;
-            ApplyUnavailablePlaceholders();
-
-            ShowStatusBanner(
-                "An unexpected error occurred while loading the dashboard. Please retry.",
-                isError: true,
-                showRetry: true);
         }
         finally
         {
@@ -347,16 +322,9 @@ public sealed class DashboardView : UserControl, IScrollHost
 
     private void BuildTitleAndActions()
     {
-        bool isAdmin = _api.Session.IsAdmin;
-        var user = _api.Session.User;
-
-        string firstName = !string.IsNullOrWhiteSpace(user?.FirstName)
-            ? user.FirstName.Trim()
-            : (!string.IsNullOrWhiteSpace(user?.FullName)
-                ? user.FullName.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0]
-                : (user?.Email ?? "User"));
-
-        string companyName = _api.Session.Company?.CompanyName ?? "Company Workspace";
+        bool isAdmin = _controller.IsAdmin;
+        string firstName = _controller.GetUserDisplayFirstName();
+        string companyName = _controller.GetCompanyDisplayName();
 
         _title.Eyebrow = isAdmin
             ? Theme.Track("COMPANY OVERVIEW  ·  ADMIN")
@@ -398,16 +366,8 @@ public sealed class DashboardView : UserControl, IScrollHost
         _cmbPropertyType.Font = bodyFont;
 
         _cmbDatePreset.Items.AddRange(
-        [
-            new FilterOption<DashboardDatePreset>("All Time", DashboardDatePreset.AllTime),
-            new FilterOption<DashboardDatePreset>("Today", DashboardDatePreset.Today),
-            new FilterOption<DashboardDatePreset>("Last 7 Days", DashboardDatePreset.Last7Days),
-            new FilterOption<DashboardDatePreset>("Last 30 Days", DashboardDatePreset.Last30Days),
-            new FilterOption<DashboardDatePreset>("This Month", DashboardDatePreset.ThisMonth),
-            new FilterOption<DashboardDatePreset>("Last Month", DashboardDatePreset.LastMonth),
-            new FilterOption<DashboardDatePreset>("This Year", DashboardDatePreset.ThisYear),
-            new FilterOption<DashboardDatePreset>("Custom Date Range", DashboardDatePreset.Custom),
-        ]);
+            _controller.GetDatePresetOptions().Cast<object>().ToArray());
+        GridStyler.ConfigureAutoDropDownWidth(_cmbDatePreset, this);
 
         var utcToday = DateTime.UtcNow.Date;
         _syncingFilters = true;
@@ -422,11 +382,13 @@ public sealed class DashboardView : UserControl, IScrollHost
             if (_cmbAgentFilter is not null)
             {
                 _cmbAgentFilter.Font = bodyFont;
-                _cmbAgentFilter.Items.Add(new FilterOption<string?>("All Agents", null));
+                _cmbAgentFilter.Items.Add(new DashboardFilterOption<string?>("All Agents", null));
                 _cmbAgentFilter.SelectedIndex = 0;
+                GridStyler.ConfigureAutoDropDownWidth(_cmbAgentFilter, this);
             }
 
             PopulatePropertyTypeOptions(selectedType: null);
+            GridStyler.ConfigureAutoDropDownWidth(_cmbPropertyType, this);
         }
         finally
         {
@@ -488,12 +450,11 @@ public sealed class DashboardView : UserControl, IScrollHost
     }
 
     private DashboardDatePreset GetSelectedDatePreset() =>
-        (_cmbDatePreset.SelectedItem as FilterOption<DashboardDatePreset>)?.Value ?? DashboardDatePreset.AllTime;
+        (_cmbDatePreset.SelectedItem as DashboardFilterOption<DashboardDatePreset>)?.Value ?? DashboardDatePreset.AllTime;
 
     private DashboardDateResolution ResolveCurrentDateRange() =>
-        DashboardFilterState.ResolveDateRange(
+        _controller.ResolveDateRange(
             GetSelectedDatePreset(),
-            DateOnly.FromDateTime(DateTime.UtcNow),
             DateOnly.FromDateTime(_dtpFrom.Value.Date),
             DateOnly.FromDateTime(_dtpTo.Value.Date));
 
@@ -509,7 +470,7 @@ public sealed class DashboardView : UserControl, IScrollHost
 
             if (!isCustom && preset != DashboardDatePreset.AllTime)
             {
-                var resolved = DashboardFilterState.ResolveDateRange(preset, DateOnly.FromDateTime(DateTime.UtcNow));
+                var resolved = _controller.ResolveDateRange(preset);
                 if (resolved.DateFrom.HasValue && resolved.DateTo.HasValue)
                 {
                     _dtpFrom.Value = resolved.DateFrom.Value.ToDateTime(TimeOnly.MinValue);
@@ -526,22 +487,19 @@ public sealed class DashboardView : UserControl, IScrollHost
     private void UpdateFilterSummaryText(DashboardDateResolution resolution)
     {
         var preset = GetSelectedDatePreset();
-        string? agentId = _api.Session.IsAdmin ? (_cmbAgentFilter?.SelectedItem as FilterOption<string?>)?.Value : null;
-        string? agentLabel = _api.Session.IsAdmin && !string.IsNullOrWhiteSpace(agentId)
-            ? (_cmbAgentFilter?.SelectedItem as FilterOption<string?>)?.Label
+        string? agentId = _controller.IsAdmin ? (_cmbAgentFilter?.SelectedItem as DashboardFilterOption<string?>)?.Value : null;
+        string? agentLabel = _controller.IsAdmin && !string.IsNullOrWhiteSpace(agentId)
+            ? (_cmbAgentFilter?.SelectedItem as DashboardFilterOption<string?>)?.Label
             : null;
-        string? propertyType = (_cmbPropertyType.SelectedItem as FilterOption<string?>)?.Value;
+        string? propertyType = (_cmbPropertyType.SelectedItem as DashboardFilterOption<string?>)?.Value;
 
-        _filterCard.Subtitle = DashboardFilterState.BuildActiveFilterSummary(
+        _filterCard.Subtitle = _controller.BuildFilterSummary(
             preset,
-            resolution.DateFrom,
-            resolution.DateTo,
-            _api.Session.IsAdmin,
+            resolution,
             agentLabel,
             propertyType);
-        _btnResetFilters.Enabled = DashboardFilterState.HasNonDefaultFilters(
+        _btnResetFilters.Enabled = _controller.HasNonDefaultFilters(
             preset,
-            _api.Session.IsAdmin,
             agentId,
             propertyType);
     }
@@ -578,31 +536,18 @@ public sealed class DashboardView : UserControl, IScrollHost
 
     private async Task LoadAgentDirectorySafeAsync()
     {
-        if (!_api.Session.IsAdmin || _cmbAgentFilter is null)
+        if (!_controller.IsAdmin || _cmbAgentFilter is null)
         {
             return;
         }
 
-        try
+        var result = await _controller.LoadAgentDirectoryAsync(_viewCts.Token);
+        if (_disposed || IsDisposed || result.WasCanceled || !result.Succeeded)
         {
-            var agents = await _api.GetAgentsAsync(includeInactive: true, search: null, _viewCts.Token);
-            if (_disposed || IsDisposed)
-            {
-                return;
-            }
+            return;
+        }
 
-            _agents.Clear();
-            _agents.AddRange(agents);
-            PopulateAgentFilterOptions();
-        }
-        catch (OperationCanceledException) when (_disposed || _viewCts.IsCancellationRequested)
-        {
-            // View disposed.
-        }
-        catch
-        {
-            // Keep "All Agents" fallback if agent directory cannot be retrieved.
-        }
+        PopulateAgentFilterOptions();
     }
 
     private void PopulateAgentFilterOptions()
@@ -612,21 +557,15 @@ public sealed class DashboardView : UserControl, IScrollHost
             return;
         }
 
-        string? selectedId = (_cmbAgentFilter.SelectedItem as FilterOption<string?>)?.Value;
+        string? selectedId = (_cmbAgentFilter.SelectedItem as DashboardFilterOption<string?>)?.Value;
+        var options = _controller.GetAgentFilterOptions();
         _syncingFilters = true;
         try
         {
             _cmbAgentFilter.Items.Clear();
-            _cmbAgentFilter.Items.Add(new FilterOption<string?>("All Agents", null));
-            foreach (var agent in _agents)
+            foreach (var option in options)
             {
-                string label = LeadDialogHelper.FormatAgentNameAndEmail(agent);
-                if (!agent.IsActive)
-                {
-                    label = $"{label} (Inactive)";
-                }
-
-                _cmbAgentFilter.Items.Add(new FilterOption<string?>(label, agent.Id));
+                _cmbAgentFilter.Items.Add(option);
             }
 
             int idx = 0;
@@ -634,7 +573,7 @@ public sealed class DashboardView : UserControl, IScrollHost
             {
                 for (int i = 0; i < _cmbAgentFilter.Items.Count; i++)
                 {
-                    if (_cmbAgentFilter.Items[i] is FilterOption<string?> opt &&
+                    if (_cmbAgentFilter.Items[i] is DashboardFilterOption<string?> opt &&
                         string.Equals(opt.Value, selectedId, StringComparison.Ordinal))
                     {
                         idx = i;
@@ -653,49 +592,18 @@ public sealed class DashboardView : UserControl, IScrollHost
         UpdateFilterSummaryText(ResolveCurrentDateRange());
     }
 
-    private void MergeDiscoveredPropertyTypes(IEnumerable<string>? availableTypes)
-    {
-        if (availableTypes is null)
-        {
-            return;
-        }
-
-        bool added = false;
-        foreach (var raw in availableTypes)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                continue;
-            }
-
-            if (_discoveredPropertyTypes.Add(raw.Trim()))
-            {
-                added = true;
-            }
-        }
-
-        if (added)
-        {
-            string? selectedType = (_cmbPropertyType.SelectedItem as FilterOption<string?>)?.Value;
-            PopulatePropertyTypeOptions(selectedType);
-        }
-    }
-
     private void PopulatePropertyTypeOptions(string? selectedType)
     {
-        var merged = DashboardFilterState.MergePropertyTypes(
-            PropertyEditorDialog.PropertyTypeSuggestions,
-            _discoveredPropertyTypes);
+        var options = _controller.GetPropertyTypeFilterOptions(PropertyEditorDialog.PropertyTypeSuggestions);
 
         bool wasSyncing = _syncingFilters;
         _syncingFilters = true;
         try
         {
             _cmbPropertyType.Items.Clear();
-            _cmbPropertyType.Items.Add(new FilterOption<string?>("All Types", null));
-            foreach (var typeName in merged)
+            foreach (var option in options)
             {
-                _cmbPropertyType.Items.Add(new FilterOption<string?>(typeName, typeName));
+                _cmbPropertyType.Items.Add(option);
             }
 
             int idx = 0;
@@ -703,7 +611,7 @@ public sealed class DashboardView : UserControl, IScrollHost
             {
                 for (int i = 0; i < _cmbPropertyType.Items.Count; i++)
                 {
-                    if (_cmbPropertyType.Items[i] is FilterOption<string?> opt &&
+                    if (_cmbPropertyType.Items[i] is DashboardFilterOption<string?> opt &&
                         string.Equals(opt.Value, selectedType, StringComparison.OrdinalIgnoreCase))
                     {
                         idx = i;
@@ -761,7 +669,7 @@ public sealed class DashboardView : UserControl, IScrollHost
         _kpiTable.Margin = Padding.Empty;
         _kpiTable.AccessibleName = "Key metrics";
 
-        bool isAdmin = _api.Session.IsAdmin;
+        bool isAdmin = _controller.IsAdmin;
         AppPage[] targets = isAdmin
             ? [
                 AppPage.Properties,
@@ -798,7 +706,7 @@ public sealed class DashboardView : UserControl, IScrollHost
 
     private void BuildBreakdownCards()
     {
-        bool isAdmin = _api.Session.IsAdmin;
+        bool isAdmin = _controller.IsAdmin;
 
         _portfolioCard.Title = isAdmin ? "Portfolio & Lead Breakdown" : "Available Listings & My Leads";
         _portfolioCard.Subtitle = isAdmin
@@ -821,7 +729,7 @@ public sealed class DashboardView : UserControl, IScrollHost
 
     private void BuildActivityAndViewingsCards()
     {
-        bool isAdmin = _api.Session.IsAdmin;
+        bool isAdmin = _controller.IsAdmin;
 
         _interactionsCard.Title = isAdmin ? "Recent Customer Interactions" : "My Recent Interactions";
         _interactionsCard.Subtitle = isAdmin
@@ -868,7 +776,7 @@ public sealed class DashboardView : UserControl, IScrollHost
         string interactionsStatus,
         string viewingsStatus)
     {
-        bool isAdmin = _api.Session.IsAdmin;
+        bool isAdmin = _controller.IsAdmin;
 
         if (isAdmin)
         {
@@ -901,7 +809,7 @@ public sealed class DashboardView : UserControl, IScrollHost
 
     private void ApplyDashboardSummary(DashboardSummaryDto summary)
     {
-        bool isAdmin = _api.Session.IsAdmin;
+        bool isAdmin = _controller.IsAdmin;
         var properties = summary.Properties ?? new DashboardPropertiesSummaryDto();
         var leads = summary.Leads ?? new DashboardLeadsSummaryDto();
         var opportunities = summary.SalesOpportunities ?? new DashboardSalesOpportunitiesSummaryDto();
@@ -1059,11 +967,10 @@ public sealed class DashboardView : UserControl, IScrollHost
             .Select(x => (FormatCategoryLabel(x.Key), x.Count.ToString("N0", CultureInfo.InvariantCulture)))
             .ToList();
 
-        bool hasFilters = DashboardFilterState.HasNonDefaultFilters(
+        bool hasFilters = _controller.HasNonDefaultFilters(
             GetSelectedDatePreset(),
-            isAdmin,
-            isAdmin ? (_cmbAgentFilter?.SelectedItem as FilterOption<string?>)?.Value : null,
-            (_cmbPropertyType.SelectedItem as FilterOption<string?>)?.Value);
+            isAdmin ? (_cmbAgentFilter?.SelectedItem as DashboardFilterOption<string?>)?.Value : null,
+            (_cmbPropertyType.SelectedItem as DashboardFilterOption<string?>)?.Value);
 
         _portfolioBreakdown.SetSections([
             ("PROPERTIES BY LISTING STATUS", propertyItems, hasFilters ? "No properties match the active filters." : "No active properties recorded."),

@@ -6,8 +6,8 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -28,191 +28,75 @@ namespace RealEstate.api.Endpoints;
 //     accept, reject, withdraw, expire, or archive offers).
 public static class OfferEndpoints
 {
-    private const int MaxSerializableRetries = 3;
-    private const int SqlDeadlockErrorNumber = 1205;
-
-    private static readonly AsyncLocal<Dictionary<string, string>?> ActiveDeserializationErrors = new();
-
-    // Client-supplied fields for creating a Draft offer under a SalesOpportunity.
-    // Server-controlled fields (OfferId, SalesOpportunityId, Status, SubmittedAt, RespondedAt,
-    // DecisionNotes, WithdrawnAt, WithdrawalReason, IsActive, CreatedAt, UpdatedAt) are excluded.
-    public sealed class CreateOfferRequest : IJsonOnDeserializing, IJsonOnDeserialized
-    {
-        public decimal? OfferAmount { get; set; }
-
-        public string? FinancingType { get; set; }
-
-        [JsonConverter(typeof(ProposedClosingDateConverter))]
-        public DateOnly? ProposedClosingDate { get; set; }
-
-        [JsonConverter(typeof(ExpirationDateConverter))]
-        public DateOnly? ExpirationDate { get; set; }
-
-        public string? TermsAndConditions { get; set; }
-
-        [JsonIgnore]
-        internal Dictionary<string, string>? DeserializationErrors { get; private set; }
-
-        void IJsonOnDeserializing.OnDeserializing() =>
-            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        void IJsonOnDeserialized.OnDeserialized()
+    internal static readonly SerializableTransactionOptions SerializableTransactionConfig =
+        CustomerLoyaltyEvaluationService.WithLoyaltyOutboxRetry(new()
         {
-            DeserializationErrors = ActiveDeserializationErrors.Value;
-            ActiveDeserializationErrors.Value = null;
-        }
-    }
+            MaxRetries = SerializableTransactionExecutor.DefaultMaxRetries,
+            IsolationLevel = IsolationLevel.Serializable,
+            RetryDelayStepMs = SerializableTransactionExecutor.DefaultRetryDelayStepMs,
+            IncludeSqlLockTimeout = false,
+            IncludeRecordCodeLockConflicts = false,
+            WalkFullExceptionChainForDeadlock = false,
+            CloseConnectionOnTransientRetry = true,
+            CatchDbUpdateConcurrencyException = true,
+            CatchConstraintConflict = true,
+            WalkFullExceptionChainForConstraintConflict = false,
+            TransientRetriesExhaustedResult = static () => Results.Conflict(new
+            {
+                message = "Concurrency conflict: another concurrent transaction modified the same offer, opportunity, or property. Please retry."
+            }),
+            ConcurrencyConflictResult = static _ => Results.Conflict(new
+            {
+                message = "Concurrency conflict: the offer or sales opportunity was modified concurrently."
+            }),
+            ConstraintConflictResult = static ex =>
+            {
+                var sqlMessage = (ex.InnerException as SqlException)?.Message ?? string.Empty;
+                if (sqlMessage.Contains("UX_SalesOpportunities_Property_Won", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "Cannot accept the offer because the property already has an active Won sales opportunity."
+                    });
+                }
 
-    // Client-editable fields for updating an existing Draft offer.
-    // Status, lifecycle timestamps, decision/withdrawal metadata, IsActive, and CreatedAt are excluded.
-    public sealed class UpdateOfferRequest : IJsonOnDeserializing, IJsonOnDeserialized
-    {
-        public decimal? OfferAmount { get; set; }
+                if (sqlMessage.Contains("UX_Offers_SalesOpportunity_Submitted", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "This sales opportunity already has an active Submitted offer."
+                    });
+                }
 
-        public string? FinancingType { get; set; }
+                if (sqlMessage.Contains("UX_Offers_SalesOpportunity_Accepted", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Conflict(new
+                    {
+                        message = "This sales opportunity already has an active Accepted offer."
+                    });
+                }
 
-        [JsonConverter(typeof(ProposedClosingDateConverter))]
-        public DateOnly? ProposedClosingDate { get; set; }
-
-        [JsonConverter(typeof(ExpirationDateConverter))]
-        public DateOnly? ExpirationDate { get; set; }
-
-        public string? TermsAndConditions { get; set; }
-
-        [JsonIgnore]
-        internal Dictionary<string, string>? DeserializationErrors { get; private set; }
-
-        void IJsonOnDeserializing.OnDeserializing() =>
-            ActiveDeserializationErrors.Value = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        void IJsonOnDeserialized.OnDeserialized()
-        {
-            DeserializationErrors = ActiveDeserializationErrors.Value;
-            ActiveDeserializationErrors.Value = null;
-        }
-    }
-
-    public sealed class AcceptOfferRequest
-    {
-        public string? DecisionNotes { get; set; }
-
-        public string? OutcomeNotes { get; set; }
-    }
-
-    public sealed class RejectOfferRequest
-    {
-        public string? DecisionNotes { get; set; }
-    }
-
-    public sealed class WithdrawOfferRequest
-    {
-        public string? WithdrawalReason { get; set; }
-    }
-
-    public sealed class ExpireOfferRequest
-    {
-        public string? DecisionNotes { get; set; }
-    }
-
-    public sealed class OfferResponse
-    {
-        public required int OfferId { get; init; }
-        public required string OfferCode { get; init; }
-        public required int SalesOpportunityId { get; init; }
-        public required decimal OfferAmount { get; init; }
-        public required string Status { get; init; }
-        public string? FinancingType { get; init; }
-        public DateOnly? ProposedClosingDate { get; init; }
-        public DateOnly? ExpirationDate { get; init; }
-        public string? TermsAndConditions { get; init; }
-        public DateTime? SubmittedAt { get; init; }
-        public DateTime? RespondedAt { get; init; }
-        public string? DecisionNotes { get; init; }
-        public DateTime? WithdrawnAt { get; init; }
-        public string? WithdrawalReason { get; init; }
-        public required bool IsActive { get; init; }
-        public required DateTime CreatedAt { get; init; }
-        public DateTime? UpdatedAt { get; init; }
-    }
+                return Results.Conflict(new
+                {
+                    message = "Unable to save the offer update due to a database constraint conflict."
+                });
+            },
+            FallbackConflictResult = static () => Results.Conflict(new
+            {
+                message = "Concurrency conflict: unable to complete the offer operation due to concurrent updates."
+            })
+        });
 
     private sealed class ValidatedOfferInput
     {
         public required decimal OfferAmount { get; init; }
         public string? FinancingType { get; init; }
+        public required bool RequiresSourceOfFundsVerification { get; init; }
+        public string? RequiredAdditionalDocumentTypes { get; init; }
         public DateOnly? ProposedClosingDate { get; init; }
         public DateOnly? ExpirationDate { get; init; }
         public string? TermsAndConditions { get; init; }
     }
-
-    private abstract class StrictIsoDateOnlyConverter(string fieldName) : JsonConverter<DateOnly?>
-    {
-        public override DateOnly? Read(
-            ref Utf8JsonReader reader,
-            Type typeToConvert,
-            JsonSerializerOptions options)
-        {
-            if (reader.TokenType == JsonTokenType.Null)
-            {
-                return null;
-            }
-
-            if (reader.TokenType != JsonTokenType.String)
-            {
-                RecordError($"{fieldName} must be an ISO 8601 calendar date string in 'yyyy-MM-dd' format.");
-                reader.Skip();
-                return null;
-            }
-
-            var raw = reader.GetString()?.Trim();
-            if (string.IsNullOrEmpty(raw))
-            {
-                return null;
-            }
-
-            if (!DateOnly.TryParseExact(
-                    raw,
-                    "yyyy-MM-dd",
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var parsed))
-            {
-                RecordError($"{fieldName} must be a valid calendar date in 'yyyy-MM-dd' format.");
-                return null;
-            }
-
-            return parsed;
-        }
-
-        public override void Write(
-            Utf8JsonWriter writer,
-            DateOnly? value,
-            JsonSerializerOptions options)
-        {
-            if (value.HasValue)
-            {
-                writer.WriteStringValue(value.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-            }
-            else
-            {
-                writer.WriteNullValue();
-            }
-        }
-
-        private void RecordError(string message)
-        {
-            var errors = ActiveDeserializationErrors.Value;
-            if (errors is not null)
-            {
-                errors[fieldName] = message;
-            }
-        }
-    }
-
-    private sealed class ProposedClosingDateConverter()
-        : StrictIsoDateOnlyConverter(nameof(CreateOfferRequest.ProposedClosingDate));
-
-    private sealed class ExpirationDateConverter()
-        : StrictIsoDateOnlyConverter(nameof(CreateOfferRequest.ExpirationDate));
 
     public static IEndpointRouteBuilder MapOfferEndpoints(this IEndpointRouteBuilder app)
     {
@@ -263,6 +147,8 @@ public static class OfferEndpoints
             var (input, errors) = ValidateOfferInput(
                 request.OfferAmount,
                 request.FinancingType,
+                request.RequiresSourceOfFundsVerification,
+                request.RequiredAdditionalDocumentTypes,
                 request.ProposedClosingDate,
                 request.ExpirationDate,
                 request.TermsAndConditions,
@@ -283,7 +169,7 @@ public static class OfferEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -363,6 +249,8 @@ public static class OfferEndpoints
                         OfferAmount = input!.OfferAmount,
                         Status = OfferStatuses.Draft,
                         FinancingType = input.FinancingType,
+                        RequiresSourceOfFundsVerification = input.RequiresSourceOfFundsVerification,
+                        RequiredAdditionalDocumentTypes = input.RequiredAdditionalDocumentTypes,
                         ProposedClosingDate = input.ProposedClosingDate,
                         ExpirationDate = input.ExpirationDate,
                         TermsAndConditions = input.TermsAndConditions,
@@ -394,6 +282,8 @@ public static class OfferEndpoints
                                 ["OfferAmount"] = offer.OfferAmount,
                                 ["Status"] = offer.Status,
                                 ["FinancingType"] = offer.FinancingType,
+                                ["RequiresSourceOfFundsVerification"] = offer.RequiresSourceOfFundsVerification,
+                                ["RequiredAdditionalDocumentTypes"] = offer.RequiredAdditionalDocumentTypes,
                                 ["ProposedClosingDate"] = offer.ProposedClosingDate,
                                 ["ExpirationDate"] = offer.ExpirationDate,
                                 ["TermsAndConditions"] = offer.TermsAndConditions,
@@ -409,6 +299,7 @@ public static class OfferEndpoints
 
                     return Results.Created(location, response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -623,6 +514,8 @@ public static class OfferEndpoints
             var (input, errors) = ValidateOfferInput(
                 request.OfferAmount,
                 request.FinancingType,
+                request.RequiresSourceOfFundsVerification,
+                request.RequiredAdditionalDocumentTypes,
                 request.ProposedClosingDate,
                 request.ExpirationDate,
                 request.TermsAndConditions,
@@ -643,7 +536,7 @@ public static class OfferEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -745,6 +638,8 @@ public static class OfferEndpoints
                     {
                         ["OfferAmount"] = offer.OfferAmount,
                         ["FinancingType"] = offer.FinancingType,
+                        ["RequiresSourceOfFundsVerification"] = offer.RequiresSourceOfFundsVerification,
+                        ["RequiredAdditionalDocumentTypes"] = offer.RequiredAdditionalDocumentTypes,
                         ["ProposedClosingDate"] = offer.ProposedClosingDate,
                         ["ExpirationDate"] = offer.ExpirationDate,
                         ["TermsAndConditions"] = offer.TermsAndConditions,
@@ -752,6 +647,8 @@ public static class OfferEndpoints
 
                     offer.OfferAmount = input!.OfferAmount;
                     offer.FinancingType = input.FinancingType;
+                    offer.RequiresSourceOfFundsVerification = input.RequiresSourceOfFundsVerification;
+                    offer.RequiredAdditionalDocumentTypes = input.RequiredAdditionalDocumentTypes;
                     offer.ProposedClosingDate = input.ProposedClosingDate;
                     offer.ExpirationDate = input.ExpirationDate;
                     offer.TermsAndConditions = input.TermsAndConditions;
@@ -761,6 +658,8 @@ public static class OfferEndpoints
                     {
                         ["OfferAmount"] = offer.OfferAmount,
                         ["FinancingType"] = offer.FinancingType,
+                        ["RequiresSourceOfFundsVerification"] = offer.RequiresSourceOfFundsVerification,
+                        ["RequiredAdditionalDocumentTypes"] = offer.RequiredAdditionalDocumentTypes,
                         ["ProposedClosingDate"] = offer.ProposedClosingDate,
                         ["ExpirationDate"] = offer.ExpirationDate,
                         ["TermsAndConditions"] = offer.TermsAndConditions,
@@ -786,6 +685,7 @@ public static class OfferEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -832,7 +732,7 @@ public static class OfferEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1010,6 +910,7 @@ public static class OfferEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1024,6 +925,7 @@ public static class OfferEndpoints
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1074,11 +976,14 @@ public static class OfferEndpoints
                 return tenantError;
             }
 
-            await using var db = tenantDb!;
+            long? queuedAcceptLoyaltyRequestId = null;
+            IResult acceptTxResult;
 
-            return await ExecuteSerializableAsync(
-                db,
-                async (transaction, ct) =>
+            await using (var db = tenantDb!)
+            {
+                acceptTxResult = await SerializableTransactionExecutor.ExecuteSerializableAsync(
+                    db,
+                    async (transaction, ct) =>
                 {
                     var opportunity = await db.SalesOpportunities
                         .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
@@ -1191,6 +1096,35 @@ public static class OfferEndpoints
                         });
                     }
 
+                    var buyerLeadType = await db.Leads
+                        .AsNoTracking()
+                        .Where(l => l.LeadId == opportunity.LeadId)
+                        .Select(l => l.LeadType)
+                        .FirstOrDefaultAsync(ct);
+
+                    var buyerLeadDocs = await db.CustomerDocuments
+                        .AsNoTracking()
+                        .Where(d => d.LeadId == opportunity.LeadId && d.PropertyId == null)
+                        .ToListAsync(ct);
+
+                    var buyerDueDiligence = CustomerDocumentRules.EvaluateBuyerOfferAcceptanceGate(
+                        buyerLeadType,
+                        offer.FinancingType,
+                        offer.RequiresSourceOfFundsVerification,
+                        offer.RequiredAdditionalDocumentTypes,
+                        buyerLeadDocs,
+                        todayUtc);
+
+                    if (!buyerDueDiligence.IsSatisfied)
+                    {
+                        await transaction.RollbackAsync(ct);
+                        return Results.Conflict(new
+                        {
+                            message = buyerDueDiligence.BlockingMessage,
+                            missingDocuments = buyerDueDiligence.MissingOrUnmetRequirements
+                        });
+                    }
+
                     var now = DateTime.UtcNow;
                     string oldOfferStatus = offer.Status;
                     string oldOpportunityStage = opportunity.Stage;
@@ -1251,12 +1185,36 @@ public static class OfferEndpoints
 
                     await db.SaveChangesAsync(ct);
 
+                    var queuedRequest = await loyaltyService.EnqueueLeadRecalculationAsync(
+                        db,
+                        opportunity.LeadId,
+                        LoyaltyTriggerSources.OfferAccepted,
+                        offer.OfferCode,
+                        currentUser.UserId,
+                        notes: null,
+                        ct);
+
                     var response = ToResponse(offer);
                     await transaction.CommitAsync(ct);
+                    queuedAcceptLoyaltyRequestId = queuedRequest?.LoyaltyRecalculationRequestId;
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
+            }
+
+            if (queuedAcceptLoyaltyRequestId is > 0)
+            {
+                await loyaltyService.TryProcessRecalculationRequestPostCommitAsync(
+                    companyId,
+                    companyDatabaseId,
+                    queuedAcceptLoyaltyRequestId.Value,
+                    currentUser.UserId,
+                    CancellationToken.None);
+            }
+
+            return acceptTxResult;
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 7. Reject a Submitted offer (Agent only; own parent opportunity only; Submitted -> Rejected; parent opportunity remains open)
@@ -1333,7 +1291,7 @@ public static class OfferEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1436,6 +1394,7 @@ public static class OfferEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1513,7 +1472,7 @@ public static class OfferEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1620,6 +1579,7 @@ public static class OfferEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1680,7 +1640,7 @@ public static class OfferEndpoints
 
             await using var db = tenantDb!;
 
-            return await ExecuteSerializableAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 db,
                 async (transaction, ct) =>
                 {
@@ -1799,6 +1759,7 @@ public static class OfferEndpoints
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
@@ -1812,6 +1773,7 @@ public static class OfferEndpoints
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyAgentAccess(currentUser, companyId);
@@ -1843,11 +1805,14 @@ public static class OfferEndpoints
                 return tenantError;
             }
 
-            await using var db = tenantDb!;
+            long? queuedArchiveLoyaltyRequestId = null;
+            IResult archiveTxResult;
 
-            return await ExecuteSerializableAsync(
-                db,
-                async (transaction, ct) =>
+            await using (var db = tenantDb!)
+            {
+                archiveTxResult = await SerializableTransactionExecutor.ExecuteSerializableAsync(
+                    db,
+                    async (transaction, ct) =>
                 {
                     var opportunity = await db.SalesOpportunities
                         .FirstOrDefaultAsync(so => so.SalesOpportunityId == opportunityId, ct);
@@ -1942,12 +1907,36 @@ public static class OfferEndpoints
 
                     await db.SaveChangesAsync(ct);
 
+                    var queuedRequest = await loyaltyService.EnqueueLeadRecalculationAsync(
+                        db,
+                        opportunity.LeadId,
+                        LoyaltyTriggerSources.OfferArchived,
+                        offer.OfferCode,
+                        currentUser.UserId,
+                        notes: null,
+                        ct);
+
                     var response = ToResponse(offer);
                     await transaction.CommitAsync(ct);
+                    queuedArchiveLoyaltyRequestId = queuedRequest?.LoyaltyRecalculationRequestId;
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
+            }
+
+            if (queuedArchiveLoyaltyRequestId is > 0)
+            {
+                await loyaltyService.TryProcessRecalculationRequestPostCommitAsync(
+                    companyId,
+                    companyDatabaseId,
+                    queuedArchiveLoyaltyRequestId.Value,
+                    currentUser.UserId,
+                    CancellationToken.None);
+            }
+
+            return archiveTxResult;
         }).RequireAuthorization(AuthPolicies.AgentOnly);
 
         // 11. Restore an archived offer (Admin: any eligible offer; Agent: own eligible parent opportunity only; enforces hierarchy/lifecycle/unique indexes)
@@ -1960,6 +1949,7 @@ public static class OfferEndpoints
             MasterCRMdbContext masterDb,
             ITenantDbContextFactory tenantDbContextFactory,
             IAuditLogRecorder auditRecorder,
+            ICustomerLoyaltyEvaluationService loyaltyService,
             CancellationToken cancellationToken) =>
         {
             var accessError = VerifyCompanyMemberAccess(currentUser, companyId);
@@ -1991,11 +1981,14 @@ public static class OfferEndpoints
                 return tenantError;
             }
 
-            await using var db = tenantDb!;
+            long? queuedRestoreLoyaltyRequestId = null;
+            IResult restoreTxResult;
 
-            return await ExecuteSerializableAsync(
-                db,
-                async (transaction, ct) =>
+            await using (var db = tenantDb!)
+            {
+                restoreTxResult = await SerializableTransactionExecutor.ExecuteSerializableAsync(
+                    db,
+                    async (transaction, ct) =>
                 {
                     var opportunity = await db.SalesOpportunities
                         .AsNoTracking()
@@ -2088,12 +2081,36 @@ public static class OfferEndpoints
                         ct);
                     await db.SaveChangesAsync(ct);
 
+                    var queuedRequest = await loyaltyService.EnqueueLeadRecalculationAsync(
+                        db,
+                        opportunity!.LeadId,
+                        LoyaltyTriggerSources.OfferRestored,
+                        offer!.OfferCode,
+                        currentUser.UserId,
+                        notes: null,
+                        ct);
+
                     var response = ToResponse(offer!);
                     await transaction.CommitAsync(ct);
+                    queuedRestoreLoyaltyRequestId = queuedRequest?.LoyaltyRecalculationRequestId;
 
                     return Results.Ok(response);
                 },
+                SerializableTransactionConfig,
                 cancellationToken);
+            }
+
+            if (queuedRestoreLoyaltyRequestId is > 0)
+            {
+                await loyaltyService.TryProcessRecalculationRequestPostCommitAsync(
+                    companyId,
+                    companyDatabaseId,
+                    queuedRestoreLoyaltyRequestId.Value,
+                    currentUser.UserId,
+                    CancellationToken.None);
+            }
+
+            return restoreTxResult;
         });
 
         return app;
@@ -2239,97 +2256,6 @@ public static class OfferEndpoints
         return null;
     }
 
-    private static async Task<IResult> ExecuteSerializableAsync(
-        TenantCRMdbContext db,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        for (var attempt = 1; attempt <= MaxSerializableRetries; attempt++)
-        {
-            try
-            {
-                await using var transaction = await db.Database.BeginTransactionAsync(
-                    IsolationLevel.Serializable,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSerializationDeadlock(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                if (attempt == MaxSerializableRetries)
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "Concurrency conflict: another concurrent transaction modified the same offer, opportunity, or property. Please retry."
-                    });
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                db.ChangeTracker.Clear();
-
-                return Results.Conflict(new
-                {
-                    message = "Concurrency conflict: the offer or sales opportunity was modified concurrently."
-                });
-            }
-            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
-            {
-                db.ChangeTracker.Clear();
-
-                var sqlMessage = (ex.InnerException as SqlException)?.Message ?? string.Empty;
-                if (sqlMessage.Contains("UX_SalesOpportunities_Property_Won", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "Cannot accept the offer because the property already has an active Won sales opportunity."
-                    });
-                }
-
-                if (sqlMessage.Contains("UX_Offers_SalesOpportunity_Submitted", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "This sales opportunity already has an active Submitted offer."
-                    });
-                }
-
-                if (sqlMessage.Contains("UX_Offers_SalesOpportunity_Accepted", StringComparison.OrdinalIgnoreCase))
-                {
-                    return Results.Conflict(new
-                    {
-                        message = "This sales opportunity already has an active Accepted offer."
-                    });
-                }
-
-                return Results.Conflict(new
-                {
-                    message = "Unable to save the offer update due to a database constraint conflict."
-                });
-            }
-        }
-
-        return Results.Conflict(new
-        {
-            message = "Concurrency conflict: unable to complete the offer operation due to concurrent updates."
-        });
-    }
-
-    private static bool IsTransientSerializationDeadlock(Exception ex) =>
-        ex is SqlException { Number: SqlDeadlockErrorNumber } ||
-        ex.InnerException is SqlException { Number: SqlDeadlockErrorNumber };
-
-    private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
-
     // Verifies that the authenticated Agent user exists in MasterCRM,
     // belongs to companyId, is active, is not currently locked out, and holds the Agent role.
     private static async Task<IResult?> ValidateAgentEligibilityAsync(
@@ -2463,6 +2389,8 @@ public static class OfferEndpoints
     private static (ValidatedOfferInput? Input, Dictionary<string, string> Errors) ValidateOfferInput(
         decimal? rawOfferAmount,
         string? rawFinancingType,
+        bool? rawRequiresSourceOfFundsVerification,
+        string? rawRequiredAdditionalDocumentTypes,
         DateOnly? rawProposedClosingDate,
         DateOnly? rawExpirationDate,
         string? rawTermsAndConditions,
@@ -2491,6 +2419,24 @@ public static class OfferEndpoints
         if (financingType is not null && financingType.Length > 50)
         {
             errors["FinancingType"] = "FinancingType cannot exceed 50 characters.";
+        }
+
+        string? normalizedAdditionalDocTypes = null;
+        var parsedAdditional = CustomerDocumentRules.ParseAdditionalDocumentTypes(
+            rawRequiredAdditionalDocumentTypes,
+            out var additionalErrors);
+        foreach (var kv in additionalErrors)
+        {
+            errors[kv.Key] = kv.Value;
+        }
+
+        if (additionalErrors.Count == 0 && parsedAdditional.Count > 0)
+        {
+            normalizedAdditionalDocTypes = string.Join(",", parsedAdditional);
+            if (normalizedAdditionalDocTypes.Length > 200)
+            {
+                errors["RequiredAdditionalDocumentTypes"] = "RequiredAdditionalDocumentTypes cannot exceed 200 characters.";
+            }
         }
 
         if (deserializationErrors is not null &&
@@ -2529,6 +2475,8 @@ public static class OfferEndpoints
         {
             OfferAmount = rawOfferAmount!.Value,
             FinancingType = financingType,
+            RequiresSourceOfFundsVerification = rawRequiresSourceOfFundsVerification ?? false,
+            RequiredAdditionalDocumentTypes = normalizedAdditionalDocTypes,
             ProposedClosingDate = rawProposedClosingDate,
             ExpirationDate = rawExpirationDate,
             TermsAndConditions = termsAndConditions
@@ -2570,6 +2518,8 @@ public static class OfferEndpoints
         OfferAmount = offer.OfferAmount,
         Status = offer.Status,
         FinancingType = offer.FinancingType,
+        RequiresSourceOfFundsVerification = offer.RequiresSourceOfFundsVerification,
+        RequiredAdditionalDocumentTypes = offer.RequiredAdditionalDocumentTypes,
         ProposedClosingDate = offer.ProposedClosingDate,
         ExpirationDate = offer.ExpirationDate,
         TermsAndConditions = offer.TermsAndConditions,

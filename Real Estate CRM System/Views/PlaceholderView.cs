@@ -71,10 +71,12 @@ public sealed class PlaceholderView : UserControl
         }
         y += this.Px(18);
 
-        const TextFormatFlags wrap = TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.WordBreak;
-        TextDraw.Draw(g, _page.Description, Theme.GetFont(ThemeFont.Body, this),
-            new Rectangle(textLeft, y, textWidth, this.Px(48)), Theme.TextPrimary, wrap);
-        y += this.Px(32);
+        var descFont = Theme.GetFont(ThemeFont.Body, this);
+        int descH = Math.Max(this.Px(36), TextDraw.MeasureWrapped(_page.Description, descFont, Math.Max(this.Px(120), textWidth)).Height + this.Px(8));
+        const TextFormatFlags wrap = TextFormatFlags.HorizontalCenter | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix;
+        TextDraw.Draw(g, _page.Description, descFont,
+            new Rectangle(textLeft, y, textWidth, descH), Theme.TextPrimary, wrap);
+        y += descH + this.Px(10);
 
         TextDraw.Draw(g, "This module is planned for the next development phase.", Theme.GetFont(ThemeFont.Small, this),
             new Rectangle(textLeft, y, textWidth, this.Px(40)), Theme.TextSecondary, wrap);

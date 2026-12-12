@@ -1,4 +1,4 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Services;
 
 namespace RealEstate.desktop.Controllers;
@@ -90,6 +90,8 @@ internal interface ILeadsApiGateway
     Task<LeadDto> ArchiveLeadAsync(int leadId, CancellationToken cancellationToken);
     Task<LeadDto> RestoreLeadAsync(int leadId, CancellationToken cancellationToken);
     Task<CustomerDto> GetCustomerByLeadAsync(int leadId, CancellationToken cancellationToken);
+    Task<PaginatedCustomersDto> GetCustomersAsync(CustomerQuery? query, CancellationToken cancellationToken);
+    Task<LeadDto> UpdateLeadReferralAsync(int leadId, UpdateLeadReferralDto request, CancellationToken cancellationToken);
 
     Task<List<BuyerInquiryDto>> GetInquiriesAsync(int leadId, CancellationToken cancellationToken);
     Task<BuyerInquiryDto> GetInquiryAsync(int leadId, int inquiryId, CancellationToken cancellationToken);
@@ -166,6 +168,12 @@ public sealed class LeadsController
 
         public Task<CustomerDto> GetCustomerByLeadAsync(int leadId, CancellationToken cancellationToken) =>
             _api.GetCustomerByLeadAsync(leadId, cancellationToken);
+
+        public Task<PaginatedCustomersDto> GetCustomersAsync(CustomerQuery? query, CancellationToken cancellationToken) =>
+            _api.GetCustomersAsync(query, cancellationToken);
+
+        public Task<LeadDto> UpdateLeadReferralAsync(int leadId, UpdateLeadReferralDto request, CancellationToken cancellationToken) =>
+            _api.UpdateLeadReferralAsync(leadId, request, cancellationToken);
 
         public Task<List<BuyerInquiryDto>> GetInquiriesAsync(int leadId, CancellationToken cancellationToken) =>
             _api.GetInquiriesAsync(leadId, cancellationToken);
@@ -597,7 +605,8 @@ public sealed class LeadsController
         lead is not null &&
         ((activeTab == 0 && LeadTypes.IsBuyer(lead.LeadType)) ||
          (activeTab == 1 && LeadTypes.IsSeller(lead.LeadType)) ||
-         activeTab == 2);
+         activeTab == 2 ||
+         activeTab == 3);
 
     public string BuildEmptyChildMessage(LeadDto lead, int activeTab)
     {
@@ -1354,6 +1363,130 @@ public sealed class LeadsController
         catch
         {
             return null;
+        }
+    }
+
+    public bool CanEditLeadReferral(LeadDto? lead)
+    {
+        if (lead is null || !IsAuthenticated || !lead.IsActive)
+        {
+            return false;
+        }
+
+        if (IsAdmin)
+        {
+            return true;
+        }
+
+        if (!IsAgent)
+        {
+            return false;
+        }
+
+        string? userId = CurrentUser?.Id;
+        return !string.IsNullOrWhiteSpace(userId) &&
+               !string.IsNullOrWhiteSpace(lead.AssignedAgentUserId) &&
+               string.Equals(lead.AssignedAgentUserId.Trim(), userId.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    public async Task<IReadOnlyList<ReferrerCustomerOptionDto>> GetReferrerCustomerOptionsAsync(
+        int? excludeLeadId,
+        CancellationToken cancellationToken = default)
+    {
+        var collected = new List<CustomerDto>();
+        const int maxPages = 5;
+        int page = 1;
+        int totalPages = 1;
+
+        while (page <= totalPages && page <= maxPages)
+        {
+            var response = await _gateway.GetCustomersAsync(
+                new CustomerQuery
+                {
+                    CustomerType = LeadTypes.Buyer,
+                    Status = CustomerStatuses.Active,
+                    Page = page,
+                    PageSize = 100,
+                },
+                cancellationToken);
+
+            if (response.Items.Count > 0)
+            {
+                collected.AddRange(response.Items);
+            }
+
+            totalPages = Math.Max(1, response.TotalPages);
+            page++;
+        }
+
+        return LoyaltyPresentationHelper.FilterEligibleReferrers(
+            collected,
+            excludeLeadId,
+            CurrentUser?.Id,
+            IsAdmin);
+    }
+
+    public async Task<LeadOperationResult<LeadDto>> UpdateLeadReferralAsync(
+        int leadId,
+        int? referredByCustomerId,
+        string? referralNotes,
+        CancellationToken cancellationToken = default)
+    {
+        if (leadId <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(leadId), "LeadId must be a positive integer.");
+        }
+
+        string? normalizedNotes = referredByCustomerId.HasValue && !string.IsNullOrWhiteSpace(referralNotes)
+            ? referralNotes.Trim()
+            : null;
+
+        if (normalizedNotes is not null && normalizedNotes.Length > 500)
+        {
+            return new LeadOperationResult<LeadDto>(
+                false,
+                false,
+                false,
+                null,
+                null,
+                "Referral notes must be 500 characters or fewer.");
+        }
+
+        try
+        {
+            var updated = await _gateway.UpdateLeadReferralAsync(
+                leadId,
+                new UpdateLeadReferralDto
+                {
+                    ReferredByCustomerId = referredByCustomerId,
+                    ReferralNotes = normalizedNotes,
+                },
+                cancellationToken);
+
+            return new LeadOperationResult<LeadDto>(
+                true,
+                false,
+                false,
+                updated,
+                "Lead referral details updated.",
+                null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return new LeadOperationResult<LeadDto>(false, true, false, null, null, null);
+        }
+        catch (ApiClientException ex)
+        {
+            if (ex.IsUnauthorized && !_gateway.IsAuthenticated)
+            {
+                return new LeadOperationResult<LeadDto>(false, false, true, null, null, null);
+            }
+
+            return new LeadOperationResult<LeadDto>(false, false, false, null, null, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return new LeadOperationResult<LeadDto>(false, false, false, null, null, $"Unexpected error: {ex.Message}");
         }
     }
 }

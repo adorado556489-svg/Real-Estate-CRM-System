@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Services;
 using RealEstate.desktop.Navigation;
 using RealEstate.desktop.Styling;
 
@@ -291,6 +291,20 @@ public sealed class SidebarControl : UserControl
         _toolTip.SetToolTip(
             _btnSignOut,
             _collapsed ? $"Sign Out \u2014 {_userDisplayName} ({_userRole})" : "Sign Out");
+
+        if (_collapsed || _accountRowTop <= 0)
+        {
+            _toolTip.SetToolTip(this, null);
+            return;
+        }
+
+        string secondaryLine = !string.IsNullOrWhiteSpace(_companyCode)
+            ? $"{_userRole} \u00B7 {_companyCode}"
+            : _footerText;
+        string summary = string.IsNullOrWhiteSpace(secondaryLine)
+            ? _userDisplayName
+            : $"{_userDisplayName}\n{secondaryLine}";
+        _toolTip.SetToolTip(this, summary);
     }
 
     protected override void OnLayout(LayoutEventArgs e)
@@ -335,9 +349,10 @@ public sealed class SidebarControl : UserControl
             int pinnedTotalH = pinned.Count > 0 ? pinned.Count * itemStep : 0;
             int bottomPad = this.Px(8);
 
-            _accountRowTop = Math.Max(_headerDividerY + this.Px(40), Height - accountH - bottomPad);
-            int pinnedStartY = _accountRowTop - pinnedTotalH - this.Px(4);
-            _bottomDividerY = pinnedStartY - this.Px(8);
+            int bottomDividerCandidate = Height - bottomPad - accountH - this.Px(4) - pinnedTotalH - this.Px(8);
+            _bottomDividerY = Math.Max(_headerDividerY + this.Px(4), bottomDividerCandidate);
+            int pinnedStartY = _bottomDividerY + this.Px(8);
+            _accountRowTop = pinnedStartY + pinnedTotalH + this.Px(4);
 
             int py = pinnedStartY;
             foreach (var button in pinned)
@@ -380,7 +395,10 @@ public sealed class SidebarControl : UserControl
             foreach (var button in _buttons)
             {
                 button.Collapsed = _collapsed;
-                _toolTip.SetToolTip(button, _collapsed ? button.Page?.Title : null);
+                string? tip = _collapsed
+                    ? button.Page?.Title
+                    : (button.IsLabelTruncated() ? button.Page?.Title : null);
+                _toolTip.SetToolTip(button, tip);
             }
 
             UpdateFooterTooltips();

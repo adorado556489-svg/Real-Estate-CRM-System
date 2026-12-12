@@ -64,8 +64,14 @@ internal static class TextDraw
     public const TextFormatFlags CenterMiddle =
         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine;
 
+    public const TextFormatFlags CenterMiddleEllipsis =
+        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+
     public const TextFormatFlags RightMiddle =
         TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+
+    public const TextFormatFlags WordWrapLeft =
+        TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl;
 
     public static void Draw(IDeviceContext dc, string? text, Font font, Rectangle bounds, Color color,
         TextFormatFlags flags = LeftMiddle)
@@ -78,15 +84,41 @@ internal static class TextDraw
         TextRenderer.DrawText(dc, text, font, bounds, color, flags | BaseFlags);
     }
 
-    public static Size Measure(IDeviceContext dc, string? text, Font font) =>
-        string.IsNullOrEmpty(text)
-            ? Size.Empty
-            : TextRenderer.MeasureText(dc, text, font, new Size(int.MaxValue, int.MaxValue), BaseFlags | TextFormatFlags.SingleLine);
+    public static Size Measure(IDeviceContext dc, string? text, Font font)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return Size.Empty;
+        }
 
-    public static Size Measure(string? text, Font font) =>
-        string.IsNullOrEmpty(text)
-            ? Size.Empty
-            : TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), BaseFlags | TextFormatFlags.SingleLine);
+        var size = TextRenderer.MeasureText(dc, text, font, new Size(int.MaxValue, int.MaxValue), BaseFlags | TextFormatFlags.SingleLine);
+        return new Size(size.Width + 2, size.Height);
+    }
+
+    public static Size Measure(string? text, Font font)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return Size.Empty;
+        }
+
+        var size = TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), BaseFlags | TextFormatFlags.SingleLine);
+        return new Size(size.Width + 2, size.Height);
+    }
+
+    public static Size MeasureWrapped(string? text, Font font, int maxWidth)
+    {
+        if (string.IsNullOrEmpty(text) || maxWidth <= 0)
+        {
+            return Size.Empty;
+        }
+
+        return TextRenderer.MeasureText(
+            text,
+            font,
+            new Size(Math.Max(1, maxWidth), int.MaxValue),
+            WordWrapLeft | TextFormatFlags.NoPrefix);
+    }
 }
 
 /// <summary>Shared surfaces: cards and focus indicators.</summary>
@@ -239,6 +271,14 @@ internal static class StatusBannerDraw
 /// <summary>Status badge: rounded pill with a 6px dot and a text label (never colour alone).</summary>
 internal static class Badge
 {
+    public static int MeasureWidth(Control owner, string? label)
+    {
+        string text = string.IsNullOrWhiteSpace(label) ? "—" : label;
+        var font = Theme.GetFont(ThemeFont.SmallSemibold, owner);
+        var textSize = TextDraw.Measure(text, font);
+        return owner.Px(9 + 6 + 6 + 10) + textSize.Width;
+    }
+
     public static Rectangle Draw(Graphics g, Control owner, string label, int x, int centerY, bool alignRight, int maxWidth = int.MaxValue)
     {
         var colors = Theme.GetBadgeColors(label);
@@ -250,9 +290,14 @@ internal static class Badge
         int gap = owner.Px(6);
         int padRight = owner.Px(10);
         int desiredWidth = padLeft + dot + gap + textSize.Width + padRight;
-        int width = Math.Min(desiredWidth, Math.Max(owner.Px(28), maxWidth));
+        int cappedMax = maxWidth <= 0 ? 0 : Math.Min(desiredWidth, maxWidth);
+        int width = cappedMax <= 0 ? 0 : Math.Min(desiredWidth, Math.Max(owner.Px(24), cappedMax));
         int height = owner.Px(24);
         var bounds = new Rectangle(alignRight ? x - width : x, centerY - height / 2, width, height);
+        if (width <= 0)
+        {
+            return bounds;
+        }
 
         var previous = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;

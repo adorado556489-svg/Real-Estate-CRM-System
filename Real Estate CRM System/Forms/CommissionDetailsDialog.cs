@@ -1,8 +1,9 @@
 using System.ComponentModel;
 using System.Drawing.Drawing2D;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -242,24 +243,16 @@ public sealed class CommissionDetailsDialog : Form
         }
 
         int inset = this.Px(16);
+        var badgeRect = Badge.Draw(g, _headerCard, _commission.Status, _headerCard.Width - inset, this.Px(26), alignRight: true);
+        int titleW = Math.Max(0, badgeRect.Left - inset - this.Px(10));
         TextDraw.Draw(g, $"{_commission.CommissionCode}  •  {Formatters.CurrencyExact(_commission.CommissionAmount)}",
             Theme.GetFont(ThemeFont.CardTitle, this),
-            new Rectangle(inset, this.Px(12), _headerCard.Width - inset * 2 - this.Px(120), this.Px(26)),
+            new Rectangle(inset, this.Px(12), titleW, this.Px(26)),
             Theme.BrandNavy);
         TextDraw.Draw(g, $"Agent: {_commission.CreditedAgentFullName ?? _commission.CreditedAgentUserId}  •  Rate: {_commission.AppliedRatePercent:0.####}%  •  Earned {_commission.EarnedDate}",
             Theme.GetFont(ThemeFont.Small, this),
             new Rectangle(inset, this.Px(40), _headerCard.Width - inset * 2, this.Px(20)),
             Theme.TextSecondary);
-
-        var badge = Theme.GetBadgeColors(_commission.Status);
-        var badgeRect = new RectangleF(_headerCard.Width - inset - this.Px(96), this.Px(14), this.Px(96), this.Px(24));
-        using (var bp = Shapes.RoundedRect(badgeRect, this.PxF(12)))
-        using (var bf = new SolidBrush(badge.Back))
-        {
-            g.FillPath(bf, bp);
-        }
-        TextDraw.Draw(g, _commission.Status, Theme.GetFont(ThemeFont.SmallSemibold, this),
-            Rectangle.Round(badgeRect), badge.Fore, TextDraw.CenterMiddle);
     }
 
     private void LayoutDialog()
@@ -282,14 +275,19 @@ public sealed class CommissionDetailsDialog : Form
             y = _statusBanner.Bottom + this.Px(10);
         }
 
-        int btnH = this.Px(36);
-        int footerY = ClientSize.Height - pad - btnH;
-        int closeW = GridStyler.MeasureButtonWidth(this, _btnClose, 96);
-        int refW = GridStyler.MeasureButtonWidth(this, _btnRefresh, 96);
-        _btnClose.Bounds = new Rectangle(pad + w - closeW, footerY, closeW, btnH);
-        _btnRefresh.Bounds = new Rectangle(_btnClose.Left - this.Px(8) - refW, footerY, refW, btnH);
+        int footerH = GridStyler.LayoutDialogFooter(
+            this,
+            [],
+            [_btnRefresh, _btnClose],
+            pad,
+            ClientSize.Height - pad,
+            w,
+            buttonLogicalHeight: 36,
+            buttonGapLogical: 8,
+            minLogicalWidth: 96);
+        int footerTop = ClientSize.Height - pad - footerH;
 
-        _scrollHost.Bounds = new Rectangle(pad, y, w, Math.Max(this.Px(140), footerY - this.Px(10) - y));
+        _scrollHost.Bounds = new Rectangle(pad, y, w, Math.Max(this.Px(140), footerTop - this.Px(10) - y));
         LayoutCards();
     }
 
@@ -308,27 +306,7 @@ public sealed class CommissionDetailsDialog : Form
 
     private int LayoutCard(CardPanel card, List<(Label KeyLabel, Label ValueLabel)> rows, int width, int top)
     {
-        int inset = this.Px(Theme.Metrics.CardInset);
-        int headerH = this.Px(Theme.Metrics.CardHeader);
-        int bottomPad = this.Px(Theme.Metrics.CardBottomInset);
-        int innerW = Math.Max(this.Px(200), width - inset * 2);
-        int keyW = this.Px(190);
-        int valW = Math.Max(this.Px(120), innerW - keyW - this.Px(12));
-        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-        var valFont = Theme.GetFont(ThemeFont.Body, this);
-
-        int y = headerH;
-        foreach (var (kl, vl) in rows)
-        {
-            kl.Font = keyFont;
-            vl.Font = valFont;
-            int rowH = LeadDialogHelper.MeasureHeight(this, vl.Text, valFont, valW, this.Px(26), 6);
-            kl.Bounds = new Rectangle(inset, y, keyW, rowH);
-            vl.Bounds = new Rectangle(inset + keyW + this.Px(12), y, valW, rowH);
-            y += rowH + this.Px(6);
-        }
-
-        int totalH = y + bottomPad;
+        int totalH = GridStyler.LayoutKeyValueRows(this, rows, width, keyColLogicalWidth: 190, rowGapLogical: 6);
         card.Bounds = new Rectangle(0, top, width, totalH);
         return top + totalH;
     }

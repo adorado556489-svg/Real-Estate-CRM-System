@@ -46,6 +46,7 @@ public sealed class HttpContextAuthenticatedUserAccessorTests
         Assert.Equal(role, accessor.Role);
         Assert.Equal(expectedIsAdmin, accessor.IsAdmin);
         Assert.Equal(expectedIsAgent, accessor.IsAgent);
+        Assert.False(accessor.IsSuperAdmin);
     }
 
     [Fact]
@@ -114,7 +115,9 @@ public sealed class HttpContextAuthenticatedUserAccessorTests
     }
 
     [Theory]
-    [InlineData("SuperAdmin")]
+    [InlineData("Manager")]
+    [InlineData("Owner")]
+    [InlineData("superadmin")]
     [InlineData("admin")]
     [InlineData("agent")]
     [InlineData("")]
@@ -126,6 +129,63 @@ public sealed class HttpContextAuthenticatedUserAccessorTests
         var accessor = CreateAccessor(CreatePrincipal(claims));
 
         Assert.False(accessor.IsAuthenticated);
+        Assert.Null(accessor.Role);
+        Assert.False(accessor.IsAdmin);
+        Assert.False(accessor.IsAgent);
+        Assert.False(accessor.IsSuperAdmin);
+    }
+
+    [Fact]
+    public void ValidSuperAdminPrincipal_WithoutCompanyId_ExposesPlatformIdentity()
+    {
+        var claims = CreateValidClaims(role: AppRoles.SuperAdmin)
+            .Where(c => c.Type != AuthClaimTypes.CompanyId)
+            .ToList();
+
+        var accessor = CreateAccessor(CreatePrincipal(claims));
+
+        Assert.True(accessor.IsAuthenticated);
+        Assert.Equal("user-123", accessor.UserId);
+        Assert.Null(accessor.CompanyId);
+        Assert.Equal(AppRoles.SuperAdmin, accessor.Role);
+        Assert.True(accessor.IsSuperAdmin);
+        Assert.False(accessor.IsAdmin);
+        Assert.False(accessor.IsAgent);
+    }
+
+    [Theory]
+    [InlineData("1")]
+    [InlineData("0")]
+    [InlineData("")]
+    public void SuperAdminPrincipal_WithCompanyIdClaim_IsRejected(string companyIdValue)
+    {
+        var claims = CreateValidClaims(role: AppRoles.SuperAdmin)
+            .Where(c => c.Type != AuthClaimTypes.CompanyId)
+            .ToList();
+        claims.Add(new Claim(AuthClaimTypes.CompanyId, companyIdValue));
+
+        var accessor = CreateAccessor(CreatePrincipal(claims));
+
+        Assert.False(accessor.IsAuthenticated);
+        Assert.Null(accessor.UserId);
+        Assert.Null(accessor.CompanyId);
+        Assert.Null(accessor.Role);
+        Assert.False(accessor.IsSuperAdmin);
+    }
+
+    [Theory]
+    [InlineData(AppRoles.Admin)]
+    [InlineData(AppRoles.Agent)]
+    public void CompanyRolePrincipal_MissingCompanyId_IsRejected(string role)
+    {
+        var claims = CreateValidClaims(role: role)
+            .Where(c => c.Type != AuthClaimTypes.CompanyId)
+            .ToList();
+
+        var accessor = CreateAccessor(CreatePrincipal(claims));
+
+        Assert.False(accessor.IsAuthenticated);
+        Assert.Null(accessor.CompanyId);
         Assert.Null(accessor.Role);
         Assert.False(accessor.IsAdmin);
         Assert.False(accessor.IsAgent);

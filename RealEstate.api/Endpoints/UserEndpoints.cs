@@ -1,10 +1,9 @@
 using System.ComponentModel.DataAnnotations;
 using System.Data;
 using Microsoft.AspNetCore.Identity;
-using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Storage;
 using RealEstate.api.Auth;
+using RealEstate.api.Contracts;
 using RealEstate.api.Services;
 using RealEstate.domain;
 using RealEstate.domain.entities;
@@ -15,109 +14,32 @@ namespace RealEstate.api.Endpoints;
 
 public static class UserEndpoints
 {
-    private const int MaxSerializableRetries = 3;
-    private const int SqlDeadlockErrorNumber = 1205;
-    // Client-supplied fields for creating a company user.
-    // Server-controlled fields (Id, CompanyId, IsActive, LockoutEnabled, CreatedAt, PasswordHash) are excluded.
-    public sealed class CreateUserRequest
+    internal static readonly SerializableTransactionOptions IdentityReadCommittedConfig = new()
     {
-        public string? FirstName { get; set; }
+        MaxRetries = 1,
+        IsolationLevel = IsolationLevel.ReadCommitted,
+        RetryDelayStepMs = SerializableTransactionExecutor.DefaultRetryDelayStepMs,
+        IncludeSqlLockTimeout = false,
+        IncludeRecordCodeLockConflicts = false,
+        WalkFullExceptionChainForDeadlock = true,
+        CloseConnectionOnTransientRetry = true,
+        CatchDbUpdateConcurrencyException = true,
+        CatchConstraintConflict = true,
+        WalkFullExceptionChainForConstraintConflict = false,
+        TransientRetriesExhaustedResult = static () => ConcurrencyConflict(
+            "Concurrency conflict: another concurrent update modified a company user or role assignment. Please retry."),
+        ConcurrencyConflictResult = static _ => ConcurrencyConflict(),
+        ConstraintConflictResult = static _ => ConcurrencyConflict(
+            "Unable to save the user update due to a database constraint conflict."),
+        FallbackConflictResult = static () => ConcurrencyConflict()
+    };
 
-        public string? MiddleName { get; set; }
-
-        public string? LastName { get; set; }
-
-        public string? Email { get; set; }
-
-        public string? PhoneNumber { get; set; }
-
-        public string? Password { get; set; }
-
-        public string? Role { get; set; }
-    }
-
-    // Client-editable profile and role fields for updating an existing company user.
-    // CompanyId, CreatedAt, IsActive, and Password/PasswordHash are excluded.
-    public sealed class UpdateUserRequest
-    {
-        public string? FirstName { get; set; }
-
-        public string? MiddleName { get; set; }
-
-        public string? LastName { get; set; }
-
-        public string? Email { get; set; }
-
-        public string? PhoneNumber { get; set; }
-
-        public string? Role { get; set; }
-    }
-
-    // Dedicated status payload for activating or deactivating a user.
-    public sealed class UpdateUserStatusRequest
-    {
-        public bool? IsActive { get; set; }
-    }
-
-    // Dedicated payload for an Administrator resetting a company user's password.
-    // Password reset tokens are generated and consumed internally and never exposed.
-    public sealed class AdminResetPasswordRequest
-    {
-        public string? NewPassword { get; set; }
-    }
-
-    // Safe outward representation of an ApplicationUser.
-    // Sensitive Identity fields (PasswordHash, SecurityStamp, ConcurrencyStamp, etc.) are never included.
-    public sealed class UserResponse
-    {
-        public required string Id { get; init; }
-
-        public required int CompanyId { get; init; }
-
-        public required string UserName { get; init; }
-
-        public required string Email { get; init; }
-
-        public string? PhoneNumber { get; init; }
-
-        public required string FirstName { get; init; }
-
-        public string? MiddleName { get; init; }
-
-        public required string LastName { get; init; }
-
-        public string? Role { get; init; }
-
-        public required bool IsActive { get; init; }
-
-        public required bool IsLockedOut { get; init; }
-
-        public DateTimeOffset? LockoutEnd { get; init; }
-
-        public required int AccessFailedCount { get; init; }
-
-        public required DateTime CreatedAt { get; init; }
-    }
-
-    // Safe read-only directory projection for company Agents.
-    // Sensitive Identity fields (PasswordHash, SecurityStamp, ConcurrencyStamp, lockout metadata, etc.) are never selected or exposed.
-    public sealed class AgentDirectoryItemResponse
-    {
-        public required string Id { get; init; }
-
-        public required string FirstName { get; init; }
-
-        public string? MiddleName { get; init; }
-
-        public required string LastName { get; init; }
-
-        public required string FullName { get; init; }
-
-        public required string Email { get; init; }
-
-        public required bool IsActive { get; init; }
-    }
-
+    internal static readonly SerializableTransactionOptions IdentitySerializableConfig =
+        IdentityReadCommittedConfig with
+        {
+            MaxRetries = SerializableTransactionExecutor.DefaultMaxRetries,
+            IsolationLevel = IsolationLevel.Serializable
+        };
     private sealed class ValidatedCreateUserInput
     {
         public required string FirstName { get; init; }
@@ -243,10 +165,8 @@ public static class UserEndpoints
                 });
             }
 
-            return await ExecuteIdentityTransactionAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 masterDb,
-                IsolationLevel.ReadCommitted,
-                allowDeadlockRetry: false,
                 async (transaction, ct) =>
                 {
                     var user = new ApplicationUser
@@ -317,6 +237,7 @@ public static class UserEndpoints
 
                     return Results.Created($"/companies/{companyId}/users/{user.Id}", response);
                 },
+                IdentityReadCommittedConfig,
                 cancellationToken);
         });
 
@@ -343,7 +264,7 @@ public static class UserEndpoints
             string? matchedRole = null;
             if (!string.IsNullOrWhiteSpace(role))
             {
-                matchedRole = MatchRole(role);
+                matchedRole = MatchCompanyRole(role);
                 if (matchedRole is null)
                 {
                     return Results.BadRequest(new
@@ -351,7 +272,7 @@ public static class UserEndpoints
                         message = "Validation failed.",
                         errors = new Dictionary<string, string>
                         {
-                            ["role"] = $"Role filter must be one of: {string.Join(", ", AppRoles.All)}."
+                            ["role"] = $"Role filter must be one of: {string.Join(", ", AppRoles.CompanyRoles)}."
                         }
                     });
                 }
@@ -397,7 +318,7 @@ public static class UserEndpoints
                 .Select(u => new UserProjection
                 {
                     Id = u.Id,
-                    CompanyId = u.CompanyId,
+                    CompanyId = u.CompanyId ?? companyId,
                     UserName = u.UserName ?? string.Empty,
                     Email = u.Email ?? string.Empty,
                     PhoneNumber = u.PhoneNumber,
@@ -474,7 +395,7 @@ public static class UserEndpoints
                 .Select(u => new UserProjection
                 {
                     Id = u.Id,
-                    CompanyId = u.CompanyId,
+                    CompanyId = u.CompanyId ?? companyId,
                     UserName = u.UserName ?? string.Empty,
                     Email = u.Email ?? string.Empty,
                     PhoneNumber = u.PhoneNumber,
@@ -560,10 +481,8 @@ public static class UserEndpoints
                 });
             }
 
-            return await ExecuteIdentityTransactionAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 masterDb,
-                IsolationLevel.Serializable,
-                allowDeadlockRetry: true,
                 async (transaction, ct) =>
                 {
                     var user = await userManager.Users
@@ -755,6 +674,7 @@ public static class UserEndpoints
 
                     return Results.Ok(response);
                 },
+                IdentitySerializableConfig,
                 cancellationToken);
         });
 
@@ -809,10 +729,8 @@ public static class UserEndpoints
                 return Forbidden("Administrators cannot deactivate their own account.");
             }
 
-            return await ExecuteIdentityTransactionAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 masterDb,
-                IsolationLevel.Serializable,
-                allowDeadlockRetry: true,
                 async (transaction, ct) =>
                 {
                     var user = await userManager.Users
@@ -899,6 +817,7 @@ public static class UserEndpoints
 
                     return Results.Ok(response);
                 },
+                IdentitySerializableConfig,
                 cancellationToken);
         });
 
@@ -965,10 +884,8 @@ public static class UserEndpoints
                 });
             }
 
-            return await ExecuteIdentityTransactionAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 masterDb,
-                IsolationLevel.ReadCommitted,
-                allowDeadlockRetry: false,
                 async (transaction, ct) =>
                 {
                     var user = await userManager.Users
@@ -1036,6 +953,7 @@ public static class UserEndpoints
                         message = "User password has been reset successfully."
                     });
                 },
+                IdentityReadCommittedConfig,
                 cancellationToken);
         });
 
@@ -1070,10 +988,8 @@ public static class UserEndpoints
                 });
             }
 
-            return await ExecuteIdentityTransactionAsync(
+            return await SerializableTransactionExecutor.ExecuteSerializableAsync(
                 masterDb,
-                IsolationLevel.ReadCommitted,
-                allowDeadlockRetry: false,
                 async (transaction, ct) =>
                 {
                     var user = await userManager.Users
@@ -1140,6 +1056,7 @@ public static class UserEndpoints
 
                     return Results.Ok(response);
                 },
+                IdentityReadCommittedConfig,
                 cancellationToken);
         });
 
@@ -1421,7 +1338,7 @@ public static class UserEndpoints
         lastName = rawLastName?.Trim() ?? string.Empty;
         email = TrimOrNull(rawEmail);
         phoneNumber = TrimOrNull(rawPhoneNumber);
-        matchedRole = MatchRole(rawRole);
+        matchedRole = MatchCompanyRole(rawRole);
 
         if (firstName.Length == 0)
         {
@@ -1466,7 +1383,7 @@ public static class UserEndpoints
 
         if (matchedRole is null)
         {
-            errors["Role"] = $"Role must be one of: {string.Join(", ", AppRoles.All)}.";
+            errors["Role"] = $"Role must be one of: {string.Join(", ", AppRoles.CompanyRoles)}.";
         }
 
         return errors;
@@ -1508,10 +1425,10 @@ public static class UserEndpoints
             singleRole = roleName;
         }
 
-        return count == 1 ? MatchRole(singleRole) : null;
+        return count == 1 ? MatchCompanyRole(singleRole) : null;
     }
 
-    private static string? MatchRole(string? rawRole)
+    internal static string? MatchCompanyRole(string? rawRole)
     {
         var trimmed = rawRole?.Trim();
         if (string.IsNullOrEmpty(trimmed))
@@ -1519,7 +1436,7 @@ public static class UserEndpoints
             return null;
         }
 
-        return AppRoles.All.FirstOrDefault(r =>
+        return AppRoles.CompanyRoles.FirstOrDefault(r =>
             string.Equals(r, trimmed, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -1544,73 +1461,6 @@ public static class UserEndpoints
                           (r.NormalizedName == normalizedAdminRole || r.Name == AppRoles.Admin))),
                 cancellationToken);
     }
-
-    private static async Task<IResult> ExecuteIdentityTransactionAsync(
-        MasterCRMdbContext masterDb,
-        IsolationLevel isolationLevel,
-        bool allowDeadlockRetry,
-        Func<IDbContextTransaction, CancellationToken, Task<IResult>> operation,
-        CancellationToken cancellationToken)
-    {
-        var maxAttempts = allowDeadlockRetry ? MaxSerializableRetries : 1;
-
-        for (var attempt = 1; attempt <= maxAttempts; attempt++)
-        {
-            try
-            {
-                await using var transaction = await masterDb.Database.BeginTransactionAsync(
-                    isolationLevel,
-                    cancellationToken);
-
-                return await operation(transaction, cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (IsTransientSqlDeadlock(ex))
-            {
-                masterDb.ChangeTracker.Clear();
-
-                if (!allowDeadlockRetry || attempt == maxAttempts)
-                {
-                    return ConcurrencyConflict(
-                        "Concurrency conflict: another concurrent update modified a company user or role assignment. Please retry.");
-                }
-
-                await Task.Delay(25 * attempt, cancellationToken);
-            }
-            catch (DbUpdateConcurrencyException)
-            {
-                masterDb.ChangeTracker.Clear();
-                return ConcurrencyConflict();
-            }
-            catch (DbUpdateException ex) when (IsConstraintConflict(ex))
-            {
-                masterDb.ChangeTracker.Clear();
-                return ConcurrencyConflict(
-                    "Unable to save the user update due to a database constraint conflict.");
-            }
-        }
-
-        return ConcurrencyConflict();
-    }
-
-    private static bool IsTransientSqlDeadlock(Exception ex)
-    {
-        for (var current = ex; current is not null; current = current.InnerException)
-        {
-            if (current is SqlException { Number: SqlDeadlockErrorNumber })
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsConstraintConflict(DbUpdateException ex) =>
-        ex.InnerException is SqlException { Number: 547 or 2601 or 2627 };
 
     private static bool HasConcurrencyFailureError(IdentityResult result) =>
         result.Errors.Any(e =>
@@ -1751,7 +1601,7 @@ public static class UserEndpoints
         return new UserResponse
         {
             Id = user.Id,
-            CompanyId = user.CompanyId,
+            CompanyId = user.CompanyId ?? 0,
             UserName = user.UserName ?? string.Empty,
             Email = user.Email ?? string.Empty,
             PhoneNumber = user.PhoneNumber,

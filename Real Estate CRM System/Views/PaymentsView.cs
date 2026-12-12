@@ -1,4 +1,4 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
@@ -28,16 +28,16 @@ public sealed class PaymentsView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("PaymentCode", 108, 84f),
-        new("PaymentDate", 102, 84f),
-        new("Customer", 144, 140f),
-        new("Opportunity", 132, 128f),
-        new("Amount", 116, 104f),
-        new("PaymentType", 108, 90f),
-        new("PaymentMethod", 112, 94f),
-        new("Status", 92, 82f),
-        new("AssignedAgent", 112, 98f),
-        new("RecordedBy", 128, 114f),
+        new("PaymentCode", 122, 92f),
+        new("PaymentDate", 118, 90f),
+        new("Customer", 168, 150f),
+        new("Opportunity", 158, 138f),
+        new("Amount", 132, 112f),
+        new("PaymentType", 124, 98f),
+        new("PaymentMethod", 128, 100f),
+        new("Status", 112, 88f),
+        new("AssignedAgent", 136, 104f),
+        new("RecordedBy", 142, 118f),
     ];
 
     private readonly PaymentsController _controller;
@@ -444,12 +444,17 @@ public sealed class PaymentsView : UserControl, IScrollHost
         }
     }
 
-    private static ComboBox CreateFilterDropdown() => new()
+    private ComboBox CreateFilterDropdown()
     {
-        DropDownStyle = ComboBoxStyle.DropDownList,
-        BackColor = Theme.White,
-        ForeColor = Theme.TextPrimary,
-    };
+        var combo = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            BackColor = Theme.White,
+            ForeColor = Theme.TextPrimary,
+        };
+        GridStyler.ConfigureAutoDropDownWidth(combo, this);
+        return combo;
+    }
 
     private void BuildColumns()
     {

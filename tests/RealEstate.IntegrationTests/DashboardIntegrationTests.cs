@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using RealEstate.api.Contracts;
 using RealEstate.api.Endpoints;
 using RealEstate.domain.entities;
 using RealEstate.infrastructure.data;
@@ -321,7 +322,7 @@ public sealed class DashboardIntegrationTests
         Assert.Equal(HttpStatusCode.Forbidden, (await agent1Client.GetAsync($"{DashboardSummaryPath}?assignedAgentUserId={agent2.UserId}")).StatusCode);
 
         // 2. Agent2 uncapped upcoming count (>5) + pending-only DueTodayCount
-        var agent2Summary = await agent2Client.GetFromJsonAsync<DashboardEndpoints.DashboardSummaryResponse>(DashboardSummaryPath, JsonOptions);
+        var agent2Summary = await agent2Client.GetFromJsonAsync<DashboardSummaryResponse>(DashboardSummaryPath, JsonOptions);
         Assert.NotNull(agent2Summary);
         Assert.Equal(5, agent2Summary!.UpcomingAppointments.Count);
         Assert.Equal(6, agent2Summary.UpcomingAppointmentsTotalCount);
@@ -330,7 +331,7 @@ public sealed class DashboardIntegrationTests
         Assert.Equal(0m, agent2Summary.SalesOpportunities.WonTotalValue); // Lost deal does NOT contribute to WonTotalValue
 
         // 3. Agent1: archived property viewing excluded, Won deal uses ClosedAmount/Accepted offer 2,850,000 (not EstimatedValue 9,999,999)
-        var agent1Condo = await agent1Client.GetFromJsonAsync<DashboardEndpoints.DashboardSummaryResponse>(
+        var agent1Condo = await agent1Client.GetFromJsonAsync<DashboardSummaryResponse>(
             $"{DashboardSummaryPath}?propertyType=condominium&dateFrom={today.AddDays(-7):yyyy-MM-dd}&dateTo={today:yyyy-MM-dd}",
             JsonOptions);
         Assert.NotNull(agent1Condo);
@@ -338,7 +339,7 @@ public sealed class DashboardIntegrationTests
         Assert.Equal(2_850_000m, agent1Condo.SalesOpportunities.WonTotalValue);
 
         // 4. Empty result filter returns zero cleanly without errors
-        var emptyFiltered = await adminClient.GetFromJsonAsync<DashboardEndpoints.DashboardSummaryResponse>(
+        var emptyFiltered = await adminClient.GetFromJsonAsync<DashboardSummaryResponse>(
             $"{DashboardSummaryPath}?propertyType=NonExistentTypeXYZ&dateFrom=2020-01-01&dateTo=2020-01-02",
             JsonOptions);
         Assert.NotNull(emptyFiltered);

@@ -192,4 +192,25 @@ public sealed class NavButton : InteractiveControl
         TextDraw.Draw(g, _page.Title, Theme.GetFont(_active ? ThemeFont.NavActive : ThemeFont.Nav, this),
             new Rectangle(textLeft, 0, Math.Max(0, right - textLeft), Height), textColor);
     }
+
+    public bool IsLabelTruncated()
+    {
+        if (_page is null || _collapsed || Width <= 0)
+        {
+            return false;
+        }
+
+        int right = Width - this.Px(10);
+        if (_page.BadgeCount > 0)
+        {
+            string count = _page.BadgeCount.ToString(CultureInfo.InvariantCulture);
+            var badgeSize = TextDraw.Measure(count, Theme.GetFont(ThemeFont.SmallSemibold, this));
+            int badgeWidth = Math.Max(this.Px(24), badgeSize.Width + this.Px(12));
+            right -= badgeWidth + this.Px(6);
+        }
+
+        int avail = Math.Max(0, right - this.Px(44));
+        var font = Theme.GetFont(_active ? ThemeFont.NavActive : ThemeFont.Nav, this);
+        return TextDraw.Measure(_page.Title, font).Width > avail;
+    }
 }

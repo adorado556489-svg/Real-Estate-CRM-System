@@ -84,15 +84,22 @@ public sealed class RecordCodeGenerationTests
     }
 
     [Fact]
-    public void RecordCodePrefixes_AllContainsElevenDistinctCanonicalPrefixes()
+    public void RecordCodePrefixes_AllContainsFifteenDistinctCanonicalPrefixes()
     {
-        Assert.Equal(11, RecordCodePrefixes.All.Count);
+        Assert.Equal(15, RecordCodePrefixes.All.Count);
         Assert.Equal(RecordCodePrefixes.All.Count, RecordCodePrefixes.All.Distinct(StringComparer.Ordinal).Count());
         foreach (var prefix in RecordCodePrefixes.All)
         {
             Assert.True(RecordCodePrefixes.IsValid(prefix));
             Assert.Equal(prefix, RecordCodePrefixes.Normalize(prefix.ToLowerInvariant()));
         }
+
+        Assert.Contains(RecordCodePrefixes.LoyaltyBenefit, RecordCodePrefixes.All);
+        Assert.Contains(RecordCodePrefixes.Promotion, RecordCodePrefixes.All);
+        Assert.Contains(RecordCodePrefixes.BenefitRedemption, RecordCodePrefixes.All);
+        Assert.Equal("BEN-2026-000001", RecordCodeFormatter.Format(RecordCodePrefixes.LoyaltyBenefit, 2026, 1));
+        Assert.Equal("PRM-2026-000002", RecordCodeFormatter.Format(RecordCodePrefixes.Promotion, 2026, 2));
+        Assert.Equal("RDM-2026-000003", RecordCodeFormatter.Format(RecordCodePrefixes.BenefitRedemption, 2026, 3));
     }
 
     [Fact]

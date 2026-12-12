@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Navigation;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
@@ -94,6 +93,24 @@ public partial class MainForm : Form
             }
         }
 
+        if (!PageCatalog.CanAccess(AppPage.DocumentReview, role) && _views.Remove(AppPage.DocumentReview, out var docReviewView))
+        {
+            if (docReviewView.Parent == contentHost)
+            {
+                contentHost.Controls.Remove(docReviewView);
+            }
+
+            if (!docReviewView.IsDisposed)
+            {
+                docReviewView.Dispose();
+            }
+
+            if (CurrentPage == AppPage.DocumentReview)
+            {
+                Navigate(AppPage.Dashboard);
+            }
+        }
+
         if (!PageCatalog.CanAccess(AppPage.AuditLogs, role) && _views.Remove(AppPage.AuditLogs, out var auditLogsView))
         {
             if (auditLogsView.Parent == contentHost)
@@ -127,6 +144,12 @@ public partial class MainForm : Form
         return base.ProcessCmdKey(ref msg, keyData);
     }
 
+    protected override void OnShown(EventArgs e)
+    {
+        base.OnShown(e);
+        ClampBoundsToWorkingArea();
+    }
+
     protected override void OnResize(EventArgs e)
     {
         base.OnResize(e);
@@ -136,7 +159,27 @@ public partial class MainForm : Form
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
         base.OnDpiChanged(e);
+        ClampBoundsToWorkingArea();
         UpdateResponsiveLayout();
+        if (contentHost.Controls.Count == 1)
+        {
+            contentHost.Controls[0].PerformLayout();
+            contentHost.Controls[0].Invalidate(true);
+        }
+    }
+
+    private void ClampBoundsToWorkingArea()
+    {
+        var wa = Screen.FromControl(this).WorkingArea;
+        if (MinimumSize.Width > wa.Width || MinimumSize.Height > wa.Height)
+        {
+            MinimumSize = new Size(Math.Min(MinimumSize.Width, wa.Width), Math.Min(MinimumSize.Height, wa.Height));
+        }
+
+        if (WindowState == FormWindowState.Normal && (Width > wa.Width || Height > wa.Height))
+        {
+            Size = new Size(Math.Min(Width, wa.Width), Math.Min(Height, wa.Height));
+        }
     }
 
     private void UpdateResponsiveLayout()
@@ -226,9 +269,17 @@ public partial class MainForm : Form
         {
             _ = existingCommissions.LoadAllAsync();
         }
+        else if (view is LoyaltyView existingLoyalty)
+        {
+            _ = existingLoyalty.LoadActiveTabAsync();
+        }
         else if (view is ReportsView existingReports)
         {
             _ = existingReports.LoadReportsAsync();
+        }
+        else if (view is DocumentReviewView existingDocReview)
+        {
+            _ = existingDocReview.LoadQueueAsync();
         }
         else if (view is AuditLogsView existingAuditLogs)
         {
@@ -246,6 +297,7 @@ public partial class MainForm : Form
         contentHost.SuspendLayout();
         contentHost.Controls.Clear();
         contentHost.Controls.Add(view);
+        view.PerformLayout();
         contentHost.ResumeLayout(true);
         return true;
     }
@@ -305,6 +357,11 @@ public partial class MainForm : Form
             return new CommissionsView(_apiClient);
         }
 
+        if (info.Page == AppPage.Loyalty)
+        {
+            return new LoyaltyView(_apiClient);
+        }
+
         if (info.Page == AppPage.Reports)
         {
             return new ReportsView(_apiClient);
@@ -320,6 +377,11 @@ public partial class MainForm : Form
         if (info.Page == AppPage.Agents && _session.IsAdmin)
         {
             return new AgentsUsersView(_apiClient);
+        }
+
+        if (info.Page == AppPage.DocumentReview && _session.IsAdmin)
+        {
+            return new DocumentReviewView(_apiClient);
         }
 
         if (info.Page == AppPage.AuditLogs && _session.IsAdmin)
@@ -481,6 +543,7 @@ public partial class MainForm : Form
             AppPage.Payments,
             AppPage.Commissions,
             AppPage.Reports,
+            AppPage.DocumentReview,
             AppPage.ArchivedRecords,
             AppPage.AuditLogs,
         ];

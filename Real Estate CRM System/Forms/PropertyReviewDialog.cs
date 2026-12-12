@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -181,12 +181,15 @@ public sealed class PropertyReviewDialog : Form
             ? $"Reviewer recorded automatically from your session ({user.FullName})."
             : "Reviewer is recorded automatically from your authenticated Administrator session.";
 
+        var smallFont = Theme.GetFont(ThemeFont.Small, this);
+        int summaryH = Math.Max(this.Px(18), TextDraw.MeasureWrapped(reviewerSummary, smallFont, width).Height + this.Px(4));
         TextDraw.Draw(
             g,
             reviewerSummary,
-            Theme.GetFont(ThemeFont.Small, this),
-            new Rectangle(pad, this.Px(68), width, this.Px(18)),
-            Theme.TextSecondary);
+            smallFont,
+            new Rectangle(pad, this.Px(68), width, summaryH),
+            Theme.TextSecondary,
+            TextDraw.WordWrapLeft);
 
         var labelFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
         if (_txtRejectionReason is not null)
@@ -210,8 +213,8 @@ public sealed class PropertyReviewDialog : Form
     private void LayoutControls()
     {
         int pad = this.Px(24);
-        int btnW = this.Px(150);
-        int cancelW = this.Px(104);
+        int btnW = GridStyler.MeasureButtonWidth(this, _btnSubmit, 150);
+        int cancelW = GridStyler.MeasureButtonWidth(this, _btnCancel, 104);
         int btnH = this.Px(38);
         int footerPadY = this.Px(14);
         int footerHeight = btnH + footerPadY * 2;
@@ -220,7 +223,11 @@ public sealed class PropertyReviewDialog : Form
             canvasWidth =>
             {
                 int width = Math.Max(this.Px(300), canvasWidth - pad * 2);
-                int y = this.Px(118);
+                string reviewerSummary = _controller.CurrentUser is { FullName.Length: > 0 } user
+                    ? $"Reviewer recorded automatically from your session ({user.FullName})."
+                    : "Reviewer is recorded automatically from your authenticated Administrator session.";
+                int summaryH = Math.Max(this.Px(18), TextDraw.MeasureWrapped(reviewerSummary, Theme.GetFont(ThemeFont.Small, this), width).Height + this.Px(4));
+                int y = this.Px(68) + summaryH + this.Px(26);
 
                 if (_txtRejectionReason is not null)
                 {

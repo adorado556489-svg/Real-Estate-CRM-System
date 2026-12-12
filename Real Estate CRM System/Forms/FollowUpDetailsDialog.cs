@@ -1,18 +1,19 @@
 using System.ComponentModel;
 using System.Globalization;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
 namespace RealEstate.desktop.Forms;
 
 /// <summary>
-/// Read-only modal dialog showing detailed Follow-Up Activity information fetched live from RealEstate.api.
+/// Read-only modal dialog showing detailed Follow-Up Activity information fetched live via <see cref="FollowUpsController"/>.
 /// </summary>
 public sealed class FollowUpDetailsDialog : Form
 {
-    private readonly CrmApiClient _api;
+    private readonly FollowUpsController _controller;
     private readonly IReadOnlyDictionary<string, AgentDirectoryItemDto>? _agentLookup;
     private readonly CancellationTokenSource _dialogCts = new();
 
@@ -42,10 +43,21 @@ public sealed class FollowUpDetailsDialog : Form
         CrmApiClient api,
         FollowUpAgendaItemDto initialItem,
         IReadOnlyDictionary<string, AgentDirectoryItemDto>? agentLookup = null)
+        : this(
+            new FollowUpsController(api ?? throw new ArgumentNullException(nameof(api))),
+            initialItem,
+            agentLookup)
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public FollowUpDetailsDialog(
+        FollowUpsController controller,
+        FollowUpAgendaItemDto initialItem,
+        IReadOnlyDictionary<string, AgentDirectoryItemDto>? agentLookup = null)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _item = initialItem ?? throw new ArgumentNullException(nameof(initialItem));
-        _agentLookup = agentLookup;
+        _agentLookup = agentLookup ?? controller.AgentLookup;
 
         Text = $"Follow-Up Details — #{initialItem.FollowUpActivityId}";
         FormBorderStyle = FormBorderStyle.Sizable;
@@ -140,26 +152,11 @@ public sealed class FollowUpDetailsDialog : Form
         LayoutDialog();
     }
 
-    internal static string GetScheduleIndicator(string? status, DateTime dueDateUtc)
-    {
-        if (!FollowUpStatuses.IsPending(status))
-        {
-            return "—";
-        }
-
-        DateTime utc = NormalizeUtc(dueDateUtc);
-        if (utc < DateTime.UtcNow)
-        {
-            return "Overdue";
-        }
-
-        return utc.ToLocalTime().Date == DateTime.Now.Date ? "Due Today" : "Upcoming";
-    }
+    internal static string GetScheduleIndicator(string? status, DateTime dueDateUtc) =>
+        FollowUpsController.GetScheduleIndicator(status, dueDateUtc);
 
     internal static DateTime NormalizeUtc(DateTime value) =>
-        value.Kind == DateTimeKind.Unspecified
-            ? DateTime.SpecifyKind(value, DateTimeKind.Utc)
-            : value.ToUniversalTime();
+        FollowUpsController.NormalizeUtc(value);
 
     protected override async void OnLoad(EventArgs e)
     {
@@ -222,12 +219,26 @@ public sealed class FollowUpDetailsDialog : Form
 
         try
         {
-            var fresh = await _api.GetFollowUpAsync(_item.LeadId, _item.FollowUpActivityId, _dialogCts.Token);
-            if (IsDisposed)
+            var result = await _controller.LoadFollowUpDetailAsync(_item.LeadId, _item.FollowUpActivityId, _dialogCts.Token);
+            if (IsDisposed || result.WasCanceled)
             {
                 return;
             }
 
+            if (result.SessionExpired)
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+                return;
+            }
+
+            if (!result.Succeeded || result.FollowUp is null)
+            {
+                ShowStatusBanner(result.ErrorMessage ?? "Unable to refresh follow-up details.", isError: true, showRetry: true);
+                return;
+            }
+
+            var fresh = result.FollowUp;
             _item = new FollowUpAgendaItemDto
             {
                 FollowUpActivityId = fresh.FollowUpActivityId,
@@ -249,35 +260,6 @@ public sealed class FollowUpDetailsDialog : Form
             ApplyItemData();
             LayoutDialog();
             _headerCard.Invalidate();
-        }
-        catch (OperationCanceledException) when (_dialogCts.IsCancellationRequested)
-        {
-            // Dialog closed while refreshing.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                if (!IsDisposed)
-                {
-                    DialogResult = DialogResult.Cancel;
-                    Close();
-                }
-
-                return;
-            }
-
-            if (!IsDisposed)
-            {
-                ShowStatusBanner(ex.Message, isError: true, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed)
-            {
-                ShowStatusBanner($"Unexpected error while loading follow-up details: {ex.Message}", isError: true, showRetry: true);
-            }
         }
         finally
         {
@@ -302,7 +284,7 @@ public sealed class FollowUpDetailsDialog : Form
         _valueLabels["ActivityAgent"].Text = LeadDialogHelper.ResolveAgentDisplay(
             _item.AssignedAgentUserId,
             _agentLookup,
-            _api.Session.User,
+            _controller.CurrentUser,
             unassignedText: "Unassigned",
             fallbackText: "Company Agent");
         _valueLabels["CreatedAt"].Text = LeadDialogHelper.FormatTimestamp(_item.CreatedAt);
@@ -443,34 +425,8 @@ public sealed class FollowUpDetailsDialog : Form
         _scrollHost.AutoScrollMinSize = new Size(0, totalH + this.Px(6));
     }
 
-    private int LayoutCardRows(int cardWidth)
-    {
-        int inset = this.Px(Theme.Metrics.CardInset);
-        int y = this.Px(Theme.Metrics.CardHeader);
-        int bottomPad = this.Px(Theme.Metrics.CardBottomInset);
-        int innerWidth = Math.Max(this.Px(200), cardWidth - inset * 2);
-
-        int keyColW = this.Px(145);
-        int colGap = this.Px(14);
-        int valueColW = Math.Max(this.Px(120), innerWidth - keyColW - colGap);
-
-        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-        var valFont = Theme.GetFont(ThemeFont.Body, this);
-        int rowGap = this.Px(10);
-
-        foreach (var (keyLabel, valueLabel) in _rows)
-        {
-            keyLabel.Font = keyFont;
-            valueLabel.Font = valFont;
-
-            int rowH = LeadDialogHelper.MeasureHeight(this, valueLabel.Text, valFont, valueColW, this.Px(22), verticalPadding: 4);
-            keyLabel.Bounds = new Rectangle(inset, y + this.Px(2), keyColW, this.Px(20));
-            valueLabel.Bounds = new Rectangle(inset + keyColW + colGap, y, valueColW, rowH);
-            y += rowH + rowGap;
-        }
-
-        return y - rowGap + bottomPad;
-    }
+    private int LayoutCardRows(int cardWidth) =>
+        GridStyler.LayoutKeyValueRows(this, _rows, cardWidth, keyColLogicalWidth: 145, rowGapLogical: 10);
 
     private void ShowStatusBanner(string message, bool isError, bool showRetry)
     {

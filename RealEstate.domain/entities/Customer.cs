@@ -42,6 +42,14 @@ namespace RealEstate.domain.entities
         public DateTime? UpdatedAt { get; set; }
 
         public ICollection<CustomerPayment> Payments { get; set; } = new List<CustomerPayment>();
+
+        public CustomerLoyaltyProfile? LoyaltyProfile { get; set; }
+
+        public ICollection<CustomerLoyaltyHistory> LoyaltyHistory { get; set; } = new List<CustomerLoyaltyHistory>();
+
+        public ICollection<Lead> ReferredLeads { get; set; } = new List<Lead>();
+
+        public ICollection<CustomerBenefitRedemption> BenefitRedemptions { get; set; } = new List<CustomerBenefitRedemption>();
     }
 
     public static class CustomerTypes

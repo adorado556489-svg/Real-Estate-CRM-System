@@ -27,6 +27,13 @@ namespace RealEstate.domain.entities
 
         public string? Notes { get; set; }
 
+        // Optional same-tenant Customer referrer attribution. Restricted delete behavior.
+        public int? ReferredByCustomerId { get; set; }
+
+        public Customer? ReferredByCustomer { get; set; }
+
+        public string? ReferralNotes { get; set; }
+
         // MasterCRM AspNetUsers.Id. No database-level foreign key because users live in another database.
         public string? AssignedAgentUserId { get; set; }
 
@@ -49,6 +56,10 @@ namespace RealEstate.domain.entities
         public ICollection<ViewingAppointment> ViewingAppointments { get; set; } = new List<ViewingAppointment>();
 
         public ICollection<SalesOpportunity> SalesOpportunities { get; set; } = new List<SalesOpportunity>();
+
+        public ICollection<CustomerDocument> Documents { get; set; } = new List<CustomerDocument>();
+
+        public ICollection<Property> SellerProperties { get; set; } = new List<Property>();
 
         public Customer? Customer { get; set; }
     }

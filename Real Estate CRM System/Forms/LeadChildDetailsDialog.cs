@@ -1,7 +1,8 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -569,34 +570,8 @@ public sealed class LeadChildDetailsDialog : Form
         _scrollHost.AutoScrollMinSize = new Size(0, totalH + this.Px(6));
     }
 
-    private int LayoutCardRows(int cardWidth)
-    {
-        int inset = this.Px(Theme.Metrics.CardInset);
-        int y = this.Px(Theme.Metrics.CardHeader);
-        int bottomPad = this.Px(Theme.Metrics.CardBottomInset);
-        int innerWidth = Math.Max(this.Px(200), cardWidth - inset * 2);
-
-        int keyColW = this.Px(140);
-        int colGap = this.Px(14);
-        int valueColW = Math.Max(this.Px(120), innerWidth - keyColW - colGap);
-
-        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-        var valFont = Theme.GetFont(ThemeFont.Body, this);
-        int rowGap = this.Px(10);
-
-        foreach (var (keyLabel, valueLabel) in _rows)
-        {
-            keyLabel.Font = keyFont;
-            valueLabel.Font = valFont;
-
-            int rowH = LeadDialogHelper.MeasureHeight(this, valueLabel.Text, valFont, valueColW, this.Px(22), verticalPadding: 4);
-            keyLabel.Bounds = new Rectangle(inset, y + this.Px(2), keyColW, this.Px(20));
-            valueLabel.Bounds = new Rectangle(inset + keyColW + colGap, y, valueColW, rowH);
-            y += rowH + rowGap;
-        }
-
-        return y - rowGap + bottomPad;
-    }
+    private int LayoutCardRows(int cardWidth) =>
+        GridStyler.LayoutKeyValueRows(this, _rows, cardWidth, keyColLogicalWidth: 145, rowGapLogical: 10);
 
     private void ShowStatusBanner(string message, bool isError, bool showRetry)
     {

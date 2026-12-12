@@ -19,6 +19,10 @@ namespace RealEstate.domain.entities
 
         public string? FinancingType { get; set; }
 
+        public bool RequiresSourceOfFundsVerification { get; set; }
+
+        public string? RequiredAdditionalDocumentTypes { get; set; }
+
         public DateOnly? ProposedClosingDate { get; set; }
 
         public DateOnly? ExpirationDate { get; set; }

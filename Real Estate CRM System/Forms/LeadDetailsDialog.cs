@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -30,6 +30,7 @@ public sealed class LeadDetailsDialog : Form
     private readonly List<(Label KeyLabel, Label ValueLabel)> _rows = [];
 
     private readonly SecondaryButton _btnViewCustomer;
+    private readonly SecondaryButton _btnEditReferral;
     private readonly SecondaryButton _btnRefresh;
     private readonly PrimaryButton _btnClose;
 
@@ -136,6 +137,14 @@ public sealed class LeadDetailsDialog : Form
         };
         _btnViewCustomer.Click += async (_, _) => await ViewLinkedCustomerAsync();
 
+        _btnEditReferral = new SecondaryButton
+        {
+            Text = "Edit Referral",
+            Glyph = Glyphs.Edit,
+            Visible = false,
+        };
+        _btnEditReferral.Click += async (_, _) => await EditReferralAsync();
+
         _btnRefresh = new SecondaryButton
         {
             Text = "Refresh",
@@ -160,6 +169,7 @@ public sealed class LeadDetailsDialog : Form
             _statusBanner,
             _scrollHost,
             _btnViewCustomer,
+            _btnEditReferral,
             _btnRefresh,
             _btnClose,
         ]);
@@ -183,6 +193,8 @@ public sealed class LeadDetailsDialog : Form
         AddRow("Email", "Email");
         AddRow("PhoneNumber", "Phone Number");
         AddRow("Source", "Lead Source");
+        AddRow("ReferredBy", "Referred By");
+        AddRow("ReferralNotes", "Referral Notes");
         AddRow("Customer", "Customer Record");
         AddRow("AssignedAgent", "Assigned Agent");
         AddRow("AssignedAt", "Assigned At");
@@ -226,6 +238,7 @@ public sealed class LeadDetailsDialog : Form
 
         _isLoading = true;
         _btnRefresh.Enabled = false;
+        _btnEditReferral.Enabled = false;
         _btnRetry.Enabled = false;
         ShowStatusBanner("Refreshing latest lead details...", isError: false, showRetry: false);
 
@@ -279,6 +292,7 @@ public sealed class LeadDetailsDialog : Form
             if (!IsDisposed)
             {
                 _btnRefresh.Enabled = true;
+                _btnEditReferral.Enabled = _controller.CanEditLeadReferral(_lead);
                 _btnRetry.Enabled = true;
             }
         }
@@ -289,6 +303,19 @@ public sealed class LeadDetailsDialog : Form
         _valueLabels["Email"].Text = string.IsNullOrWhiteSpace(_lead.Email) ? "—" : _lead.Email;
         _valueLabels["PhoneNumber"].Text = string.IsNullOrWhiteSpace(_lead.PhoneNumber) ? "—" : _lead.PhoneNumber;
         _valueLabels["Source"].Text = string.IsNullOrWhiteSpace(_lead.Source) ? "—" : _lead.Source;
+        _valueLabels["ReferredBy"].Text = _lead.ReferredByCustomerId.HasValue
+            ? (!string.IsNullOrWhiteSpace(_lead.ReferredByCustomerCode)
+                ? $"{_lead.ReferredByCustomerCode} (Customer #{_lead.ReferredByCustomerId.Value})"
+                : $"Customer #{_lead.ReferredByCustomerId.Value}")
+            : "None";
+        _valueLabels["ReferredBy"].ForeColor = _lead.ReferredByCustomerId.HasValue ? Theme.TextPrimary : Theme.TextSecondary;
+        bool hasRefNotes = !string.IsNullOrWhiteSpace(_lead.ReferralNotes);
+        _valueLabels["ReferralNotes"].Text = hasRefNotes ? _lead.ReferralNotes! : "—";
+        _valueLabels["ReferralNotes"].ForeColor = hasRefNotes ? Theme.TextPrimary : Theme.TextSecondary;
+
+        bool canEditRef = _controller.CanEditLeadReferral(_lead);
+        _btnEditReferral.Visible = canEditRef;
+        _btnEditReferral.Enabled = canEditRef && !_isLoading;
         _valueLabels["Customer"].Text = _lead.IsConverted
             ? (!string.IsNullOrWhiteSpace(_lead.CustomerCode)
                 ? $"Converted ({_lead.CustomerCode}) on {LeadDialogHelper.FormatTimestamp(_lead.ConvertedAt)}"
@@ -422,10 +449,20 @@ public sealed class LeadDetailsDialog : Form
         _btnClose.Bounds = new Rectangle(pad + width - closeW, footerY, closeW, footerH);
         _btnRefresh.Bounds = new Rectangle(_btnClose.Left - this.Px(10) - refreshW, footerY, refreshW, footerH);
 
+        int leftBtnX = pad;
         if (_btnViewCustomer.Visible)
         {
             int custBtnW = GridStyler.MeasureButtonWidth(this, _btnViewCustomer, 146);
-            _btnViewCustomer.Bounds = new Rectangle(pad, footerY, Math.Min(custBtnW, _btnRefresh.Left - this.Px(12) - pad), footerH);
+            int maxW = Math.Max(this.Px(90), _btnRefresh.Left - this.Px(12) - leftBtnX);
+            _btnViewCustomer.Bounds = new Rectangle(leftBtnX, footerY, Math.Min(custBtnW, maxW), footerH);
+            leftBtnX = _btnViewCustomer.Right + this.Px(8);
+        }
+
+        if (_btnEditReferral.Visible)
+        {
+            int refBtnW = GridStyler.MeasureButtonWidth(this, _btnEditReferral, 132);
+            int maxW = Math.Max(this.Px(90), _btnRefresh.Left - this.Px(12) - leftBtnX);
+            _btnEditReferral.Bounds = new Rectangle(leftBtnX, footerY, Math.Min(refBtnW, maxW), footerH);
         }
 
         int scrollH = Math.Max(this.Px(160), footerY - this.Px(14) - nextY);
@@ -453,34 +490,8 @@ public sealed class LeadDetailsDialog : Form
         _scrollHost.AutoScrollMinSize = new Size(0, totalH + this.Px(6));
     }
 
-    private int LayoutCardRows(int cardWidth)
-    {
-        int inset = this.Px(Theme.Metrics.CardInset);
-        int y = this.Px(Theme.Metrics.CardHeader);
-        int bottomPad = this.Px(Theme.Metrics.CardBottomInset);
-        int innerWidth = Math.Max(this.Px(200), cardWidth - inset * 2);
-
-        int keyColW = this.Px(140);
-        int colGap = this.Px(14);
-        int valueColW = Math.Max(this.Px(120), innerWidth - keyColW - colGap);
-
-        var keyFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
-        var valFont = Theme.GetFont(ThemeFont.Body, this);
-        int rowGap = this.Px(10);
-
-        foreach (var (keyLabel, valueLabel) in _rows)
-        {
-            keyLabel.Font = keyFont;
-            valueLabel.Font = valFont;
-
-            int rowH = LeadDialogHelper.MeasureHeight(this, valueLabel.Text, valFont, valueColW, this.Px(22), verticalPadding: 4);
-            keyLabel.Bounds = new Rectangle(inset, y + this.Px(2), keyColW, this.Px(20));
-            valueLabel.Bounds = new Rectangle(inset + keyColW + colGap, y, valueColW, rowH);
-            y += rowH + rowGap;
-        }
-
-        return y - rowGap + bottomPad;
-    }
+    private int LayoutCardRows(int cardWidth) =>
+        GridStyler.LayoutKeyValueRows(this, _rows, cardWidth, keyColLogicalWidth: 145, rowGapLogical: 10);
 
     private void ShowStatusBanner(string message, bool isError, bool showRetry)
     {
@@ -560,7 +571,26 @@ public sealed class LeadDetailsDialog : Form
             {
                 _btnRefresh.Enabled = true;
                 _btnViewCustomer.Enabled = _lead.IsConverted;
+                _btnEditReferral.Enabled = _controller.CanEditLeadReferral(_lead);
             }
+        }
+    }
+
+    private async Task EditReferralAsync()
+    {
+        if (!_controller.CanEditLeadReferral(_lead) || _isLoading || IsDisposed)
+        {
+            return;
+        }
+
+        using var dialog = new LeadReferralEditorDialog(_controller, _lead);
+        if (dialog.ShowDialog(this) == DialogResult.OK && dialog.UpdatedLead is not null && !IsDisposed)
+        {
+            _lead = dialog.UpdatedLead;
+            ApplyLeadData();
+            LayoutDialog();
+            ShowStatusBanner("Lead referral attribution updated.", isError: false, showRetry: false);
+            await RefreshDetailsAsync();
         }
     }
 

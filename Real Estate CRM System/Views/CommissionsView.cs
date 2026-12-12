@@ -1,5 +1,4 @@
 using System.Globalization;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
@@ -31,25 +30,25 @@ public sealed class CommissionsView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] CommissionColumnSpecs =
     [
-        new("CommissionCode", 104, 86f),
-        new("EarnedDate", 98, 82f),
-        new("Deal", 180, 175f),
-        new("CreditedAgent", 132, 118f),
-        new("BasisAmount", 118, 102f),
-        new("AppliedRate", 88, 76f),
-        new("CommissionAmount", 120, 106f),
-        new("PaymentProgress", 118, 102f),
-        new("Status", 94, 82f),
+        new("CommissionCode", 122, 92f),
+        new("EarnedDate", 118, 90f),
+        new("Deal", 205, 185f),
+        new("CreditedAgent", 148, 124f),
+        new("BasisAmount", 132, 108f),
+        new("AppliedRate", 102, 82f),
+        new("CommissionAmount", 138, 114f),
+        new("PaymentProgress", 138, 114f),
+        new("Status", 112, 88f),
     ];
 
     private static readonly GridColumnSpec[] HistoryRateColumnSpecs =
     [
-        new("Name", 200, 185f),
+        new("Name", 210, 185f),
         new("Description", 250, 230f),
-        new("RatePercent", 96, 86f),
-        new("Usage", 108, 96f),
-        new("Status", 90, 80f),
-        new("LastUpdated", 146, 124f),
+        new("RatePercent", 112, 90f),
+        new("Usage", 120, 98f),
+        new("Status", 106, 84f),
+        new("LastUpdated", 156, 128f),
     ];
 
     private readonly CommissionsController _controller;
@@ -267,6 +266,7 @@ public sealed class CommissionsView : UserControl, IScrollHost
                 ForeColor = Theme.TextPrimary,
             };
             PopulateStatusOptions();
+            GridStyler.ConfigureAutoDropDownWidth(_cmbStatusFilter, this);
             _cmbStatusFilter.SelectedIndexChanged += async (_, _) =>
             {
                 if (!_isSyncingFilters) await ResetPageAndLoadAsync();
@@ -281,6 +281,7 @@ public sealed class CommissionsView : UserControl, IScrollHost
                     ForeColor = Theme.TextPrimary,
                 };
                 PopulateAgentOptions();
+                GridStyler.ConfigureAutoDropDownWidth(_cmbAgentFilter, this);
                 _cmbAgentFilter.SelectedIndexChanged += async (_, _) =>
                 {
                     if (!_isSyncingFilters) await ResetPageAndLoadAsync();
@@ -362,7 +363,6 @@ public sealed class CommissionsView : UserControl, IScrollHost
 
             GridStyler.Apply(_grid, this);
             GridStyler.EnableScrollForwarding(_grid);
-            _grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
             _grid.SelectionChanged += (_, _) => { if (!_isBindingGrid) UpdateActionState(); };
             _grid.CellDoubleClick += (_, e) => { if (e.RowIndex >= 0) OpenSelectedDetails(); };
 
@@ -1756,16 +1756,17 @@ public sealed class CommissionsView : UserControl, IScrollHost
             int pad = this.Px(Theme.Spacing.Page);
             int width = Math.Max(this.Px(620), hostWidth - pad * 2);
 
+            int titleH = this.Px(PageTitle.RecommendedLogicalHeight(hasEyebrow: true));
             if (_btnPrimaryCta is not null && !IsShowingSettingsTab)
             {
                 int ctaW = GridStyler.MeasureButtonWidth(this, _btnPrimaryCta, 148);
                 int ctaH = this.Px(38);
-                _btnPrimaryCta.Bounds = new Rectangle(pad + width - ctaW, pad + (this.Px(64) - ctaH) / 2, ctaW, ctaH);
-                _pageTitle.Bounds = new Rectangle(pad, pad, Math.Max(this.Px(240), _btnPrimaryCta.Left - pad - this.Px(12)), this.Px(64));
+                _btnPrimaryCta.Bounds = new Rectangle(pad + width - ctaW, pad + (titleH - ctaH) / 2, ctaW, ctaH);
+                _pageTitle.Bounds = new Rectangle(pad, pad, Math.Max(this.Px(240), _btnPrimaryCta.Left - pad - this.Px(12)), titleH);
             }
             else
             {
-                _pageTitle.Bounds = new Rectangle(pad, pad, width, this.Px(64));
+                _pageTitle.Bounds = new Rectangle(pad, pad, width, titleH);
             }
 
             int y = _pageTitle.Bottom + this.Px(12);
@@ -1791,7 +1792,36 @@ public sealed class CommissionsView : UserControl, IScrollHost
             }
             else
             {
-                _kpiTable.Bounds = new Rectangle(pad, y, width, this.Px(118));
+                bool kpiTwoByTwo = width < this.Px(880);
+                int kpiCols = kpiTwoByTwo ? 2 : 4;
+                int kpiRows = kpiTwoByTwo ? 2 : 1;
+                if (_kpiTable.ColumnCount != kpiCols || _kpiTable.RowCount != kpiRows)
+                {
+                    _kpiTable.SuspendLayout();
+                    _kpiTable.ColumnStyles.Clear();
+                    _kpiTable.RowStyles.Clear();
+                    _kpiTable.ColumnCount = kpiCols;
+                    _kpiTable.RowCount = kpiRows;
+                    for (int c = 0; c < kpiCols; c++)
+                    {
+                        _kpiTable.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f / kpiCols));
+                    }
+                    for (int r = 0; r < kpiRows; r++)
+                    {
+                        _kpiTable.RowStyles.Add(new RowStyle(SizeType.Percent, 100f / kpiRows));
+                    }
+                    for (int i = 0; i < _kpiCards.Count; i++)
+                    {
+                        int col = i % kpiCols;
+                        int row = i / kpiCols;
+                        _kpiTable.SetCellPosition(_kpiCards[i], new TableLayoutPanelCellPosition(col, row));
+                        _kpiCards[i].Margin = new Padding(col == 0 ? 0 : this.Px(6), row == 0 ? 0 : this.Px(6), col == kpiCols - 1 ? 0 : this.Px(6), row == kpiRows - 1 ? 0 : this.Px(6));
+                    }
+                    _kpiTable.ResumeLayout(true);
+                }
+
+                int singleKpiH = this.Px(KpiCard.RecommendedMinimumLogicalHeight);
+                _kpiTable.Bounds = new Rectangle(pad, y, width, kpiTwoByTwo ? singleKpiH * 2 + this.Px(12) : singleKpiH);
                 y = _kpiTable.Bottom + this.Px(12);
 
                 _lblRateInfo.Font = Theme.GetFont(ThemeFont.SmallSemibold, this);
@@ -1867,60 +1897,81 @@ public sealed class CommissionsView : UserControl, IScrollHost
         int refreshW = GridStyler.MeasureButtonWidth(this, _btnRefresh, 96);
         int resetW = GridStyler.MeasureButtonWidth(this, _btnResetFilters, 76);
 
-        int statusW = this.Px(148);
-        int agentW = _cmbAgentFilter is not null ? this.Px(180) : 0;
-        int searchW = Math.Max(this.Px(180), innerW - statusW - (agentW > 0 ? agentW + gap : 0) - refreshW - resetW - gap * 3);
+        int statusW = this.Px(156);
+        int agentW = _cmbAgentFilter is not null ? this.Px(188) : 0;
+        int minSearchW = this.Px(180);
+        int filtersW = statusW + (agentW > 0 ? gap + agentW : 0);
+        int btnsW = refreshW + gap + resetW;
 
-        _txtSearch.Bounds = new Rectangle(inset, y + (btnH - ctrlH) / 2, searchW, ctrlH);
-        int fx = _txtSearch.Right + gap;
-        _cmbStatusFilter.Bounds = new Rectangle(fx, _txtSearch.Top, statusW, ctrlH);
-        fx = _cmbStatusFilter.Right + gap;
-        if (_cmbAgentFilter is not null)
+        if (innerW - filtersW - btnsW - gap * 2 >= minSearchW)
         {
-            _cmbAgentFilter.Bounds = new Rectangle(fx, _txtSearch.Top, agentW, ctrlH);
+            int searchW = innerW - filtersW - btnsW - gap * 2;
+            _txtSearch.Bounds = new Rectangle(inset, y + (btnH - ctrlH) / 2, searchW, ctrlH);
+            int fx = _txtSearch.Right + gap;
+            _cmbStatusFilter.Bounds = new Rectangle(fx, _txtSearch.Top, statusW, ctrlH);
+            fx = _cmbStatusFilter.Right + gap;
+            if (_cmbAgentFilter is not null)
+            {
+                _cmbAgentFilter.Bounds = new Rectangle(fx, _txtSearch.Top, agentW, ctrlH);
+            }
+            _btnRefresh.Bounds = new Rectangle(inset + innerW - refreshW, y, refreshW, btnH);
+            _btnResetFilters.Bounds = new Rectangle(_btnRefresh.Left - gap - resetW, y, resetW, btnH);
+            y += btnH + rowGap;
         }
-        _btnRefresh.Bounds = new Rectangle(inset + innerW - refreshW, y, refreshW, btnH);
-        _btnResetFilters.Bounds = new Rectangle(_btnRefresh.Left - gap - resetW, y, resetW, btnH);
+        else if (innerW - filtersW - gap >= minSearchW)
+        {
+            int searchW = innerW - filtersW - gap;
+            _txtSearch.Bounds = new Rectangle(inset, y + (btnH - ctrlH) / 2, searchW, ctrlH);
+            int fx = _txtSearch.Right + gap;
+            _cmbStatusFilter.Bounds = new Rectangle(fx, _txtSearch.Top, statusW, ctrlH);
+            fx = _cmbStatusFilter.Right + gap;
+            if (_cmbAgentFilter is not null)
+            {
+                _cmbAgentFilter.Bounds = new Rectangle(fx, _txtSearch.Top, agentW, ctrlH);
+            }
+            y += btnH + rowGap;
+        }
+        else
+        {
+            _txtSearch.Bounds = new Rectangle(inset, y + (btnH - ctrlH) / 2, innerW, ctrlH);
+            y += ctrlH + rowGap;
+            _cmbStatusFilter.Bounds = new Rectangle(inset, y, statusW, ctrlH);
+            if (_cmbAgentFilter is not null)
+            {
+                _cmbAgentFilter.Bounds = new Rectangle(_cmbStatusFilter.Right + gap, y, Math.Min(agentW, Math.Max(this.Px(120), innerW - statusW - gap)), ctrlH);
+            }
+            y += ctrlH + rowGap;
+        }
+
+        _chkDateFilter.Bounds = new Rectangle(inset, y + (btnH - ctrlH) / 2, this.Px(104), ctrlH);
+        _dtpFrom.Bounds = new Rectangle(_chkDateFilter.Right + this.Px(4), _chkDateFilter.Top, this.Px(122), ctrlH);
+        _dtpTo.Bounds = new Rectangle(_dtpFrom.Right + gap, _chkDateFilter.Top, this.Px(122), ctrlH);
+        if (innerW - filtersW - btnsW - gap * 2 < minSearchW)
+        {
+            _btnRefresh.Bounds = new Rectangle(inset + innerW - refreshW, y, refreshW, btnH);
+            _btnResetFilters.Bounds = new Rectangle(_btnRefresh.Left - gap - resetW, y, resetW, btnH);
+        }
         y += btnH + rowGap;
 
-        _chkDateFilter.Bounds = new Rectangle(inset, y + (btnH - ctrlH) / 2, this.Px(96), ctrlH);
-        _dtpFrom.Bounds = new Rectangle(_chkDateFilter.Right + this.Px(4), _chkDateFilter.Top, this.Px(120), ctrlH);
-        _dtpTo.Bounds = new Rectangle(_dtpFrom.Right + gap, _chkDateFilter.Top, this.Px(120), ctrlH);
-        y += btnH + rowGap;
-
-        // Action strip
-        int stripH = this.Px(52);
-        _actionPanel.Bounds = new Rectangle(inset, y, innerW, stripH);
-        int ax = this.Px(GridStyler.ActionStripPadX);
-        int actBtnH = this.Px(GridStyler.ActionButtonHeight);
-        int actBtnY = (stripH - actBtnH) / 2;
-
-        int detW = GridStyler.MeasureButtonWidth(this, _btnDetails, 108);
-        _btnDetails.Bounds = new Rectangle(ax, actBtnY, detW, actBtnH);
-        ax += detW + this.Px(8);
-
+        // Action strip (responsive wrap via GridStyler)
+        var actionButtons = new List<Control> { _btnDetails };
         if (IsAdmin)
         {
-            if (_btnApprove is not null)
-            {
-                int w = GridStyler.MeasureButtonWidth(this, _btnApprove, 88);
-                _btnApprove.Bounds = new Rectangle(ax, actBtnY, w, actBtnH);
-                ax += w + this.Px(8);
-            }
-            if (_btnMarkPaid is not null)
-            {
-                int w = GridStyler.MeasureButtonWidth(this, _btnMarkPaid, 94);
-                _btnMarkPaid.Bounds = new Rectangle(ax, actBtnY, w, actBtnH);
-                ax += w + this.Px(8);
-            }
-            if (_btnCancelCommission is not null)
-            {
-                int w = GridStyler.MeasureButtonWidth(this, _btnCancelCommission, 138);
-                _btnCancelCommission.Bounds = new Rectangle(ax, actBtnY, w, actBtnH);
-                ax += w + this.Px(10);
-            }
+            if (_btnApprove is not null) actionButtons.Add(_btnApprove);
+            if (_btnMarkPaid is not null) actionButtons.Add(_btnMarkPaid);
+            if (_btnCancelCommission is not null) actionButtons.Add(_btnCancelCommission);
         }
-        _lblActionHint.Bounds = new Rectangle(ax, this.Px(6), Math.Max(this.Px(80), innerW - ax - this.Px(12)), stripH - this.Px(12));
+        GridStyler.LayoutActionStrip(
+            this,
+            _actionPanel,
+            _lblActionHint,
+            actionButtons,
+            inset,
+            y,
+            innerW,
+            minInlineHintLogicalWidth: 160,
+            detailsLogicalMinWidth: 108,
+            defaultButtonLogicalMinWidth: 100);
         y = _actionPanel.Bottom + rowGap;
 
         if (_banner.Visible)

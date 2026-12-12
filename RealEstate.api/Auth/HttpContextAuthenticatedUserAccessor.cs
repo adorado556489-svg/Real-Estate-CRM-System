@@ -6,8 +6,8 @@ namespace RealEstate.api.Auth;
 
 /// <summary>
 /// Safely extracts and validates the authenticated caller's claims from the current HttpContext.
-/// Treats the caller as unauthenticated whenever any required claim (sub, jti, company_id, role, sstamp)
-/// is missing, duplicated, or outside the supported value set.
+/// Treats the caller as unauthenticated whenever any required claim (sub, jti, role, sstamp, and
+/// company_id for company-scoped roles) is missing, duplicated, malformed, or violates role/company invariants.
 /// </summary>
 public sealed class HttpContextAuthenticatedUserAccessor : IAuthenticatedUserAccessor
 {
@@ -38,21 +38,28 @@ public sealed class HttpContextAuthenticatedUserAccessor : IAuthenticatedUserAcc
             : null;
 
     public bool IsAdmin =>
-        TryValidatePrincipal(_httpContextAccessor.HttpContext?.User, out _, out _, out var role) &&
+        TryValidatePrincipal(_httpContextAccessor.HttpContext?.User, out _, out var companyId, out var role) &&
+        companyId is > 0 &&
         string.Equals(role, AppRoles.Admin, StringComparison.Ordinal);
 
     public bool IsAgent =>
-        TryValidatePrincipal(_httpContextAccessor.HttpContext?.User, out _, out _, out var role) &&
+        TryValidatePrincipal(_httpContextAccessor.HttpContext?.User, out _, out var companyId, out var role) &&
+        companyId is > 0 &&
         string.Equals(role, AppRoles.Agent, StringComparison.Ordinal);
+
+    public bool IsSuperAdmin =>
+        TryValidatePrincipal(_httpContextAccessor.HttpContext?.User, out _, out var companyId, out var role) &&
+        companyId is null &&
+        string.Equals(role, AppRoles.SuperAdmin, StringComparison.Ordinal);
 
     internal static bool TryValidatePrincipal(
         ClaimsPrincipal? principal,
         out string userId,
-        out int companyId,
+        out int? companyId,
         out string role)
     {
         userId = string.Empty;
-        companyId = 0;
+        companyId = null;
         role = string.Empty;
 
         if (principal?.Identity?.IsAuthenticated != true)
@@ -81,13 +88,6 @@ public sealed class HttpContextAuthenticatedUserAccessor : IAuthenticatedUserAcc
             return false;
         }
 
-        if (!TryGetSingleClaimValue(principal, AuthClaimTypes.CompanyId, out var rawCompanyId) ||
-            !int.TryParse(rawCompanyId, NumberStyles.None, CultureInfo.InvariantCulture, out var resolvedCompanyId) ||
-            resolvedCompanyId <= 0)
-        {
-            return false;
-        }
-
         if (!TryGetSingleClaimValue(principal, AuthClaimTypes.Role, out var rawRole))
         {
             return false;
@@ -99,6 +99,28 @@ public sealed class HttpContextAuthenticatedUserAccessor : IAuthenticatedUserAcc
         if (canonicalRole is null)
         {
             return false;
+        }
+
+        int? resolvedCompanyId;
+        if (string.Equals(canonicalRole, AppRoles.SuperAdmin, StringComparison.Ordinal))
+        {
+            if (principal.Claims.Any(c => string.Equals(c.Type, AuthClaimTypes.CompanyId, StringComparison.Ordinal)))
+            {
+                return false;
+            }
+
+            resolvedCompanyId = null;
+        }
+        else
+        {
+            if (!TryGetSingleClaimValue(principal, AuthClaimTypes.CompanyId, out var rawCompanyId) ||
+                !int.TryParse(rawCompanyId, NumberStyles.None, CultureInfo.InvariantCulture, out var parsedCompanyId) ||
+                parsedCompanyId <= 0)
+            {
+                return false;
+            }
+
+            resolvedCompanyId = parsedCompanyId;
         }
 
         userId = resolvedUserId;

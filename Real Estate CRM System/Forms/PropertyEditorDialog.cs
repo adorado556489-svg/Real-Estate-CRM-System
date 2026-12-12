@@ -1,7 +1,7 @@
 using System.ComponentModel;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -102,6 +102,7 @@ public sealed class PropertyEditorDialog : Form
         };
         _cmbType.Items.AddRange(PropertyTypeSuggestions);
         _cmbType.Text = existing?.PropertyType ?? "Condominium";
+        GridStyler.ConfigureAutoDropDownWidth(_cmbType, this);
 
         _txtName = new TextBox
         {
@@ -153,6 +154,7 @@ public sealed class PropertyEditorDialog : Form
             ForeColor = Theme.TextPrimary,
         };
         PopulateAssignedAgentOptions(existing, eligibleAgents, currentAssignedAgentLabel);
+        GridStyler.ConfigureAutoDropDownWidth(_cmbAssignedAgent, this);
 
         _txtDescription = new TextBox
         {

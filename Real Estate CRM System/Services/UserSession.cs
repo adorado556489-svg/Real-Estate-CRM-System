@@ -110,7 +110,20 @@ public sealed class UserSession
                        _expiresAtUtc.HasValue &&
                        _expiresAtUtc.Value > DateTime.UtcNow &&
                        _user is not null &&
-                       _company is not null;
+                       (AppRoles.IsSuperAdmin(_user.Role) ? _company is null : _company is not null);
+            }
+        }
+    }
+
+    public bool IsSuperAdmin
+    {
+        get
+        {
+            lock (_syncRoot)
+            {
+                return IsAuthenticated &&
+                       AppRoles.IsSuperAdmin(_user?.Role) &&
+                       _company is null;
             }
         }
     }
@@ -122,7 +135,8 @@ public sealed class UserSession
             lock (_syncRoot)
             {
                 return IsAuthenticated &&
-                       string.Equals(_user?.Role, "Admin", StringComparison.OrdinalIgnoreCase);
+                       _company is not null &&
+                       AppRoles.IsAdmin(_user?.Role);
             }
         }
     }
@@ -134,9 +148,32 @@ public sealed class UserSession
             lock (_syncRoot)
             {
                 return IsAuthenticated &&
-                       string.Equals(_user?.Role, "Agent", StringComparison.OrdinalIgnoreCase);
+                       _company is not null &&
+                       AppRoles.IsAgent(_user?.Role);
             }
         }
+    }
+
+    public static DesktopShellTarget DeterminePostLoginTarget(UserSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        if (!session.IsAuthenticated)
+        {
+            return DesktopShellTarget.Login;
+        }
+
+        if (session.IsSuperAdmin)
+        {
+            return DesktopShellTarget.SuperAdmin;
+        }
+
+        if (session.IsAdmin || session.IsAgent)
+        {
+            return DesktopShellTarget.CompanyCrm;
+        }
+
+        return DesktopShellTarget.Login;
     }
 
     public void SetFromLogin(LoginResponseDto loginResponse)
@@ -153,7 +190,15 @@ public sealed class UserSession
             throw new ArgumentException("User information is required.", nameof(loginResponse));
         }
 
-        if (loginResponse.Company is null)
+        var isSuperAdmin = AppRoles.IsSuperAdmin(loginResponse.User.Role);
+        if (isSuperAdmin)
+        {
+            if (loginResponse.Company is not null)
+            {
+                throw new ArgumentException("Company information must be null for SuperAdmin.", nameof(loginResponse));
+            }
+        }
+        else if (loginResponse.Company is null)
         {
             throw new ArgumentException("Company information is required.", nameof(loginResponse));
         }
@@ -163,12 +208,24 @@ public sealed class UserSession
             _accessToken = loginResponse.AccessToken;
             _expiresAtUtc = NormalizeUtc(loginResponse.ExpiresAtUtc);
             _user = loginResponse.User;
-            _company = loginResponse.Company;
-            _defaultCompanyDatabaseId = loginResponse.DefaultCompanyDatabaseId;
-            _requiresDatabaseSelection = loginResponse.RequiresDatabaseSelection;
-            _tenantDatabases = loginResponse.TenantDatabases?.ToArray() ?? Array.Empty<TenantDatabaseSummaryDto>();
-            _activeCompanyDatabaseId = loginResponse.DefaultCompanyDatabaseId
-                ?? (_tenantDatabases.Count == 1 ? _tenantDatabases[0].CompanyDatabaseId : null);
+
+            if (isSuperAdmin)
+            {
+                _company = null;
+                _defaultCompanyDatabaseId = null;
+                _requiresDatabaseSelection = false;
+                _tenantDatabases = Array.Empty<TenantDatabaseSummaryDto>();
+                _activeCompanyDatabaseId = null;
+            }
+            else
+            {
+                _company = loginResponse.Company;
+                _defaultCompanyDatabaseId = loginResponse.DefaultCompanyDatabaseId;
+                _requiresDatabaseSelection = loginResponse.RequiresDatabaseSelection;
+                _tenantDatabases = loginResponse.TenantDatabases?.ToArray() ?? Array.Empty<TenantDatabaseSummaryDto>();
+                _activeCompanyDatabaseId = loginResponse.DefaultCompanyDatabaseId
+                    ?? (_tenantDatabases.Count == 1 ? _tenantDatabases[0].CompanyDatabaseId : null);
+            }
         }
 
         SessionChanged?.Invoke(this, EventArgs.Empty);
@@ -178,7 +235,20 @@ public sealed class UserSession
     {
         ArgumentNullException.ThrowIfNull(currentUser);
 
-        if (currentUser.User is null || currentUser.Company is null)
+        if (currentUser.User is null)
+        {
+            return;
+        }
+
+        var isSuperAdmin = AppRoles.IsSuperAdmin(currentUser.User.Role);
+        if (isSuperAdmin)
+        {
+            if (currentUser.Company is not null)
+            {
+                return;
+            }
+        }
+        else if (currentUser.Company is null)
         {
             return;
         }
@@ -186,16 +256,28 @@ public sealed class UserSession
         lock (_syncRoot)
         {
             _user = currentUser.User;
-            _company = currentUser.Company;
-            _defaultCompanyDatabaseId = currentUser.DefaultCompanyDatabaseId;
-            _requiresDatabaseSelection = currentUser.RequiresDatabaseSelection;
-            _tenantDatabases = currentUser.TenantDatabases?.ToArray() ?? Array.Empty<TenantDatabaseSummaryDto>();
 
-            if (!_activeCompanyDatabaseId.HasValue ||
-                !_tenantDatabases.Any(db => db.CompanyDatabaseId == _activeCompanyDatabaseId.Value))
+            if (isSuperAdmin)
             {
-                _activeCompanyDatabaseId = currentUser.DefaultCompanyDatabaseId
-                    ?? (_tenantDatabases.Count == 1 ? _tenantDatabases[0].CompanyDatabaseId : null);
+                _company = null;
+                _defaultCompanyDatabaseId = null;
+                _requiresDatabaseSelection = false;
+                _tenantDatabases = Array.Empty<TenantDatabaseSummaryDto>();
+                _activeCompanyDatabaseId = null;
+            }
+            else
+            {
+                _company = currentUser.Company;
+                _defaultCompanyDatabaseId = currentUser.DefaultCompanyDatabaseId;
+                _requiresDatabaseSelection = currentUser.RequiresDatabaseSelection;
+                _tenantDatabases = currentUser.TenantDatabases?.ToArray() ?? Array.Empty<TenantDatabaseSummaryDto>();
+
+                if (!_activeCompanyDatabaseId.HasValue ||
+                    !_tenantDatabases.Any(db => db.CompanyDatabaseId == _activeCompanyDatabaseId.Value))
+                {
+                    _activeCompanyDatabaseId = currentUser.DefaultCompanyDatabaseId
+                        ?? (_tenantDatabases.Count == 1 ? _tenantDatabases[0].CompanyDatabaseId : null);
+                }
             }
         }
 
@@ -275,4 +357,11 @@ public sealed class UserSession
         DateTimeKind.Local => value.ToUniversalTime(),
         _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
     };
+}
+
+public enum DesktopShellTarget
+{
+    Login = 0,
+    CompanyCrm = 1,
+    SuperAdmin = 2
 }

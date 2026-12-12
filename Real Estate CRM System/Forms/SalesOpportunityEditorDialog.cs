@@ -1,8 +1,8 @@
 using System.ComponentModel;
 using System.Globalization;
-using RealEstate.desktop.Common;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
+using RealEstate.desktop.Forms.Helpers;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
 
@@ -151,6 +151,7 @@ public sealed class SalesOpportunityEditorDialog : Form
                 BackColor = Theme.White,
                 ForeColor = Theme.TextPrimary,
             };
+            GridStyler.ConfigureAutoDropDownWidth(_cmbLead, this);
 
             _cmbProperty = new ComboBox
             {
@@ -159,6 +160,7 @@ public sealed class SalesOpportunityEditorDialog : Form
                 BackColor = Theme.White,
                 ForeColor = Theme.TextPrimary,
             };
+            GridStyler.ConfigureAutoDropDownWidth(_cmbProperty, this);
         }
 
         bool isCreate = existing is null;

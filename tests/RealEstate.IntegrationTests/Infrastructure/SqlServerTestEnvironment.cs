@@ -79,6 +79,7 @@ public sealed partial class SqlServerTestEnvironment
     {
         "MasterCRM",
         "TenantCRM_A",
+        "TenantCRM_B",
         "master",
         "model",
         "msdb",
@@ -234,17 +235,30 @@ public sealed partial class SqlServerTestEnvironment
         bool hasViewAnyDatabasePermission,
         bool masterCrmExists,
         bool tenantCrmAExists,
+        out string error) =>
+        TryValidateNoProtectedDatabasesPresent(
+            hasViewAnyDatabasePermission,
+            masterCrmExists,
+            tenantCrmAExists,
+            tenantCrmBExists: false,
+            out error);
+
+    public static bool TryValidateNoProtectedDatabasesPresent(
+        bool hasViewAnyDatabasePermission,
+        bool masterCrmExists,
+        bool tenantCrmAExists,
+        bool tenantCrmBExists,
         out string error)
     {
         if (!hasViewAnyDatabasePermission)
         {
             error =
-                "Unable to verify absence of protected databases (MasterCRM, TenantCRM_A) because the test login " +
+                "Unable to verify absence of protected databases (MasterCRM, TenantCRM_A, TenantCRM_B) because the test login " +
                 "lacks VIEW ANY DATABASE metadata visibility. Refusing to proceed.";
             return false;
         }
 
-        var present = new List<string>(2);
+        var present = new List<string>(3);
         if (masterCrmExists)
         {
             present.Add("MasterCRM");
@@ -253,6 +267,11 @@ public sealed partial class SqlServerTestEnvironment
         if (tenantCrmAExists)
         {
             present.Add("TenantCRM_A");
+        }
+
+        if (tenantCrmBExists)
+        {
+            present.Add("TenantCRM_B");
         }
 
         if (present.Count > 0)
@@ -693,7 +712,8 @@ public sealed partial class SqlServerTestEnvironment
                 CAST(SERVERPROPERTY('InstanceName') AS nvarchar(128)) AS InstanceName,
                 CAST(HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DATABASE') AS int) AS CanViewAnyDatabase,
                 CASE WHEN DB_ID(N'MasterCRM') IS NOT NULL THEN 1 ELSE 0 END AS HasMasterCrm,
-                CASE WHEN DB_ID(N'TenantCRM_A') IS NOT NULL THEN 1 ELSE 0 END AS HasTenantCrmA;
+                CASE WHEN DB_ID(N'TenantCRM_A') IS NOT NULL THEN 1 ELSE 0 END AS HasTenantCrmA,
+                CASE WHEN DB_ID(N'TenantCRM_B') IS NOT NULL THEN 1 ELSE 0 END AS HasTenantCrmB;
             """;
 
         await using var reader = await identityCommand.ExecuteReaderAsync(cancellationToken);
@@ -708,6 +728,7 @@ public sealed partial class SqlServerTestEnvironment
         var hasViewAnyDatabasePermission = !reader.IsDBNull(2) && Convert.ToInt32(reader.GetValue(2)) == 1;
         var masterCrmExists = !reader.IsDBNull(3) && Convert.ToInt32(reader.GetValue(3)) == 1;
         var tenantCrmAExists = !reader.IsDBNull(4) && Convert.ToInt32(reader.GetValue(4)) == 1;
+        var tenantCrmBExists = !reader.IsDBNull(5) && Convert.ToInt32(reader.GetValue(5)) == 1;
 
         if (!TryValidateDedicatedTestInstanceIdentity(
             sqlServerMachineName,
@@ -722,6 +743,7 @@ public sealed partial class SqlServerTestEnvironment
             hasViewAnyDatabasePermission,
             masterCrmExists,
             tenantCrmAExists,
+            tenantCrmBExists,
             out var protectedDbError))
         {
             throw new InvalidOperationException(protectedDbError);

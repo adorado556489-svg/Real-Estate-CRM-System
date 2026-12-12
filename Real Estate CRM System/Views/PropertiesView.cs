@@ -1,4 +1,4 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Models;
 using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
@@ -58,14 +58,14 @@ public sealed class PropertiesView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("PropertyCode", 114, 86f),
-        new("PropertyName", 124, 148f),
-        new("PropertyType", 92, 82f),
-        new("Address", 122, 165f),
-        new("AssignedAgent", 102, 102f),
-        new("Price", 104, 98f),
-        new("ListingStatus", 138, 106f),
-        new("UpdatedAt", 108, 84f),
+        new("PropertyCode", 122, 90f),
+        new("PropertyName", 168, 152f),
+        new("PropertyType", 106, 86f),
+        new("Address", 180, 168f),
+        new("AssignedAgent", 136, 108f),
+        new("Price", 122, 104f),
+        new("ListingStatus", 154, 114f),
+        new("UpdatedAt", 132, 92f),
     ];
 
     private bool _isLoading;
@@ -147,6 +147,7 @@ public sealed class PropertiesView : UserControl, IScrollHost
         };
         PopulateStatusFilterOptions();
         _cmbFilterStatus.SelectedIndex = 0;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbFilterStatus, this);
         _cmbFilterStatus.SelectedIndexChanged += async (_, _) => await LoadPropertiesAsync();
 
         _btnRefresh = new SecondaryButton
@@ -277,6 +278,8 @@ public sealed class PropertiesView : UserControl, IScrollHost
         _lblFooter = new Label
         {
             AutoSize = false,
+            AutoEllipsis = true,
+            UseMnemonic = false,
             ForeColor = Theme.TextSecondary,
             BackColor = Theme.White,
             TextAlign = ContentAlignment.MiddleLeft,

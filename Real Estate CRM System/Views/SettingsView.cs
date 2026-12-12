@@ -1,4 +1,4 @@
-using RealEstate.desktop.Common;
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Services;
 using RealEstate.desktop.Styling;
@@ -14,7 +14,7 @@ namespace RealEstate.desktop.Views;
 /// </summary>
 public sealed class SettingsView : UserControl, IScrollHost
 {
-    private readonly CrmApiClient _api;
+    private readonly SettingsController _controller;
     private readonly CancellationTokenSource _viewCts = new();
 
     private readonly BufferedPanel _viewport = new();
@@ -69,10 +69,9 @@ public sealed class SettingsView : UserControl, IScrollHost
     private readonly PrimaryButton _btnChangePassword = new() { Text = "Change Password" };
     private readonly SecondaryButton _btnClearPassword = new() { Text = "Clear" };
 
-    private BannerTone _sessionBannerTone = BannerTone.Info;
-    private BannerTone _connectionBannerTone = BannerTone.Info;
-    private BannerTone _passwordBannerTone = BannerTone.Info;
-    private FailedSessionAction _lastFailedSessionAction = FailedSessionAction.None;
+    private SettingsBannerTone _sessionBannerTone = SettingsBannerTone.Info;
+    private SettingsBannerTone _connectionBannerTone = SettingsBannerTone.Info;
+    private SettingsBannerTone _passwordBannerTone = SettingsBannerTone.Info;
 
     private bool _layingOut;
     private int _scrollOffset;
@@ -82,8 +81,13 @@ public sealed class SettingsView : UserControl, IScrollHost
     private bool _disposed;
 
     public SettingsView(CrmApiClient api)
+        : this(new SettingsController(api ?? throw new ArgumentNullException(nameof(api))))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public SettingsView(SettingsController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         SuspendLayout();
 
@@ -129,8 +133,8 @@ public sealed class SettingsView : UserControl, IScrollHost
 
         AttachFocusTracking(_canvas);
 
-        _api.Session.SessionChanged += OnSessionChanged;
-        _api.Settings.SettingsChanged += OnSettingsChanged;
+        _controller.SessionChanged += OnSessionChanged;
+        _controller.SettingsChanged += OnSettingsChanged;
 
         ResumeLayout(false);
 
@@ -175,8 +179,8 @@ public sealed class SettingsView : UserControl, IScrollHost
         if (!_disposed && disposing)
         {
             _disposed = true;
-            _api.Session.SessionChanged -= OnSessionChanged;
-            _api.Settings.SettingsChanged -= OnSettingsChanged;
+            _controller.SessionChanged -= OnSessionChanged;
+            _controller.SettingsChanged -= OnSettingsChanged;
 
             ClearPasswordInputs();
             _viewCts.Cancel();
@@ -196,6 +200,16 @@ public sealed class SettingsView : UserControl, IScrollHost
         _cmbTenantDatabases.ForeColor = Theme.TextPrimary;
         _cmbTenantDatabases.AccessibleName = "Active tenant database";
         _cmbTenantDatabases.TabIndex = 0;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbTenantDatabases, this);
+
+        _lblAccountValue.AutoEllipsis = true;
+        _lblAccountValue.UseMnemonic = false;
+        _lblCompanyValue.AutoEllipsis = true;
+        _lblCompanyValue.UseMnemonic = false;
+        _lblExpiresValue.AutoEllipsis = true;
+        _lblExpiresValue.UseMnemonic = false;
+        _lblActiveServerValue.AutoEllipsis = true;
+        _lblActiveServerValue.UseMnemonic = false;
 
         _btnSwitchDatabase.TabIndex = 1;
         _btnSwitchDatabase.Click += (_, _) => SwitchActiveTenantDatabase();
@@ -241,18 +255,15 @@ public sealed class SettingsView : UserControl, IScrollHost
         _txtBaseUrl.TabIndex = 0;
 
         _btnPresetHttp.TabIndex = 1;
-        _btnPresetHttp.Click += (_, _) => ApplyUrlDraft(ApiConnectionSettings.DefaultHttpUrl);
+        _btnPresetHttp.Click += (_, _) => ApplyUrlDraft(_controller.DefaultHttpUrl);
 
         _btnPresetHttps.TabIndex = 2;
-        _btnPresetHttps.Click += (_, _) => ApplyUrlDraft(ApiConnectionSettings.DefaultHttpsUrl);
+        _btnPresetHttps.Click += (_, _) => ApplyUrlDraft(_controller.DefaultHttpsUrl);
 
         _btnResetDefaultUrl.TabIndex = 3;
-        _btnResetDefaultUrl.Click += (_, _) => ApplyUrlDraft(ApiConnectionSettings.DefaultHttpUrl);
+        _btnResetDefaultUrl.Click += (_, _) => ApplyUrlDraft(_controller.DefaultHttpUrl);
 
-        _lblConnectionNotice.Text =
-            $"Default URL: {ApiConnectionSettings.DefaultHttpUrl}. Only the API Base URL is persisted locally; " +
-            "access tokens, passwords, and secrets are never saved. Changing the Base URL while signed in " +
-            "requires signing out and signing in again — active sessions are never redirected silently.";
+        _lblConnectionNotice.Text = _controller.ConnectionNotice;
 
         _connectionBanner.Controls.Add(_lblConnectionStatus);
 
@@ -328,90 +339,36 @@ public sealed class SettingsView : UserControl, IScrollHost
 
     private void BindSessionState()
     {
-        var user = _api.Session.User;
-        var company = _api.Session.Company;
+        var state = _controller.BuildSessionState();
 
-        if (!_api.Session.IsAuthenticated || user is null || company is null)
-        {
-            _lblAccountValue.Text = "Not authenticated";
-            _lblCompanyValue.Text = "No active company session";
-            _lblExpiresValue.Text = "—";
-        }
-        else
-        {
-            string displayName = string.IsNullOrWhiteSpace(user.FullName)
-                ? user.Email
-                : $"{user.FullName} ({user.Email})";
-            string role = string.IsNullOrWhiteSpace(user.Role) ? "Unknown Role" : user.Role;
-            _lblAccountValue.Text = $"{displayName}  ·  {role}";
-            _lblCompanyValue.Text = $"{company.CompanyName} ({company.CompanyCode})";
-
-            DateTime? expiresUtc = _api.Session.ExpiresAtUtc;
-            _lblExpiresValue.Text = expiresUtc.HasValue
-                ? expiresUtc.Value.ToLocalTime().ToString("MMM d, yyyy  h:mm tt")
-                : "In-memory session";
-        }
+        _lblAccountValue.Text = state.AccountDisplay;
+        _lblCompanyValue.Text = state.CompanyDisplay;
+        _lblExpiresValue.Text = state.ExpiresDisplay;
 
         _cmbTenantDatabases.Items.Clear();
-
-        var databases = _api.Session.TenantDatabases;
-        int? activeDbId = _api.Session.ActiveCompanyDatabaseId;
-        int? defaultDbId = _api.Session.DefaultCompanyDatabaseId;
-        int selectedIndex = -1;
-
-        for (int i = 0; i < databases.Count; i++)
+        foreach (var option in state.DatabaseOptions)
         {
-            var db = databases[i];
-            bool isDefault = defaultDbId.HasValue && db.CompanyDatabaseId == defaultDbId.Value;
-            _cmbTenantDatabases.Items.Add(new TenantDatabaseOption(db, isDefault));
-
-            if (activeDbId.HasValue && db.CompanyDatabaseId == activeDbId.Value)
-            {
-                selectedIndex = i;
-            }
+            _cmbTenantDatabases.Items.Add(option);
         }
 
-        if (selectedIndex < 0 && _cmbTenantDatabases.Items.Count > 0)
+        if (state.SelectedDatabaseIndex >= 0 && state.SelectedDatabaseIndex < _cmbTenantDatabases.Items.Count)
         {
-            selectedIndex = 0;
+            _cmbTenantDatabases.SelectedIndex = state.SelectedDatabaseIndex;
         }
 
-        if (selectedIndex >= 0)
-        {
-            _cmbTenantDatabases.SelectedIndex = selectedIndex;
-        }
+        _cmbTenantDatabases.Enabled = state.HasMultipleDatabases && !_isBusySessionAction;
+        _btnSwitchDatabase.Visible = state.HasMultipleDatabases;
+        _btnSwitchDatabase.Enabled = state.HasMultipleDatabases && !_isBusySessionAction;
 
-        bool hasMultipleDatabases = databases.Count > 1;
-        _cmbTenantDatabases.Enabled = hasMultipleDatabases && !_isBusySessionAction;
-        _btnSwitchDatabase.Visible = hasMultipleDatabases;
-        _btnSwitchDatabase.Enabled = hasMultipleDatabases && !_isBusySessionAction;
-
-        _btnTestConnection.Enabled = databases.Count > 0 && !_isBusySessionAction;
-        _btnRefreshSession.Enabled = _api.Session.IsAuthenticated && !_isBusySessionAction;
-
-        if (databases.Count == 0)
-        {
-            _lblTenantDbNote.Text =
-                "No active tenant databases were returned by the server for this company session.";
-        }
-        else if (databases.Count == 1)
-        {
-            _lblTenantDbNote.Text =
-                "Your company has one active tenant database, which is automatically assigned by the server. " +
-                "Database switches apply to the in-memory session only.";
-        }
-        else
-        {
-            _lblTenantDbNote.Text =
-                "Multiple active tenant databases are available for your company. Selecting one updates your " +
-                "in-memory session and resets cached workspace pages (not persisted to disk).";
-        }
+        _btnTestConnection.Enabled = state.HasAnyDatabases && !_isBusySessionAction;
+        _btnRefreshSession.Enabled = state.IsAuthenticated && !_isBusySessionAction;
+        _lblTenantDbNote.Text = state.TenantDatabaseNote;
     }
 
     private void BindConnectionState()
     {
-        _lblActiveServerValue.Text = _api.Settings.BaseUrl;
-        _txtBaseUrl.Text = _api.Settings.BaseUrl;
+        _lblActiveServerValue.Text = _controller.CurrentBaseUrl;
+        _txtBaseUrl.Text = _controller.CurrentBaseUrl;
     }
 
     private void SwitchActiveTenantDatabase()
@@ -421,34 +378,12 @@ public sealed class SettingsView : UserControl, IScrollHost
             return;
         }
 
-        if (_cmbTenantDatabases.SelectedItem is not TenantDatabaseOption option)
-        {
-            ShowSessionBanner("Select a tenant database from the list provided by the server.", BannerTone.Error, FailedSessionAction.None);
-            return;
-        }
+        var result = _controller.SwitchActiveTenantDatabase(_cmbTenantDatabases.SelectedItem as SettingsTenantDatabaseOption);
+        ShowSessionBanner(result.Message, result.Tone, SettingsFailedSessionAction.None);
 
-        int targetId = option.Database.CompanyDatabaseId;
-        if (_api.Session.ActiveCompanyDatabaseId == targetId)
+        if (result.DatabaseChanged)
         {
-            ShowSessionBanner(
-                $"{option} is already your active in-memory tenant database.",
-                BannerTone.Info,
-                FailedSessionAction.None);
-            return;
-        }
-
-        try
-        {
-            _api.Session.SetActiveCompanyDatabase(targetId);
-            ShowSessionBanner(
-                $"Switched active session tenant database to {option}. Cached workspace screens have been cleared.",
-                BannerTone.Success,
-                FailedSessionAction.None);
             ActiveTenantDatabaseChanged?.Invoke(this, EventArgs.Empty);
-        }
-        catch (Exception ex)
-        {
-            ShowSessionBanner(ex.Message, BannerTone.Error, FailedSessionAction.None);
         }
     }
 
@@ -459,54 +394,31 @@ public sealed class SettingsView : UserControl, IScrollHost
             return;
         }
 
-        int? targetDbId = (_cmbTenantDatabases.SelectedItem as TenantDatabaseOption)?.Database.CompanyDatabaseId
-                          ?? _api.Session.ActiveCompanyDatabaseId;
+        int? selectedDbId = (_cmbTenantDatabases.SelectedItem as SettingsTenantDatabaseOption)?.Database.CompanyDatabaseId;
+        int? targetDbId = _controller.ResolveTestConnectionDatabaseId(selectedDbId);
 
-        if (!targetDbId.HasValue || targetDbId.Value <= 0)
+        if (targetDbId.HasValue && targetDbId.Value > 0)
         {
-            ShowSessionBanner("No authorized tenant database is selected for connection testing.", BannerTone.Error, FailedSessionAction.None);
-            return;
+            SetSessionBusyState(true);
+            _btnTestConnection.Text = "Testing...";
+            ShowSessionBanner(
+                _controller.BuildTestingConnectionMessage(targetDbId.Value),
+                SettingsBannerTone.Info,
+                SettingsFailedSessionAction.None);
         }
-
-        SetSessionBusyState(true);
-        _btnTestConnection.Text = "Testing...";
-        ShowSessionBanner(
-            $"Testing connectivity to tenant database #{targetDbId.Value} on {_api.Settings.BaseUrl}...",
-            BannerTone.Info,
-            FailedSessionAction.None);
 
         try
         {
-            var result = await _api.TestTenantConnectionAsync(targetDbId.Value, _viewCts.Token);
-            if (_disposed || IsDisposed)
+            var result = await _controller.TestActiveConnectionAsync(selectedDbId, _viewCts.Token);
+            if (_disposed || IsDisposed || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
             ShowSessionBanner(
-                $"Tenant database #{result.CompanyDatabaseId}: {result.Message}",
-                result.DatabaseConnected ? BannerTone.Success : BannerTone.Error,
-                result.DatabaseConnected ? FailedSessionAction.None : FailedSessionAction.TestConnection);
-        }
-        catch (OperationCanceledException) when (_viewCts.IsCancellationRequested)
-        {
-            // View disposed or signing out; skip UI updates.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            ShowSessionBanner(ex.Message, BannerTone.Error, FailedSessionAction.TestConnection);
-        }
-        catch (Exception)
-        {
-            ShowSessionBanner(
-                "An unexpected error occurred while checking the tenant database connection.",
-                BannerTone.Error,
-                FailedSessionAction.TestConnection);
+                result.Message ?? string.Empty,
+                result.Tone,
+                result.RetryAction);
         }
         finally
         {
@@ -523,48 +435,25 @@ public sealed class SettingsView : UserControl, IScrollHost
 
         SetSessionBusyState(true);
         _btnRefreshSession.Text = "Refreshing...";
-        ShowSessionBanner("Refreshing authenticated session details...", BannerTone.Info, FailedSessionAction.None);
+        ShowSessionBanner("Refreshing authenticated session details...", SettingsBannerTone.Info, SettingsFailedSessionAction.None);
 
         try
         {
-            var currentUser = await _api.GetCurrentUserAsync(_viewCts.Token);
-            if (_disposed || IsDisposed)
+            var result = await _controller.RefreshSessionAsync(_viewCts.Token);
+            if (_disposed || IsDisposed || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
-            int? previousDbId = _api.Session.ActiveCompanyDatabaseId;
-            _api.Session.UpdateFromCurrentUser(currentUser);
-
-            if (previousDbId.HasValue && _api.Session.ActiveCompanyDatabaseId != previousDbId)
+            if (result.ActiveDatabaseChanged)
             {
                 ActiveTenantDatabaseChanged?.Invoke(this, EventArgs.Empty);
             }
 
             ShowSessionBanner(
-                "Session profile and available tenant databases refreshed from the API.",
-                BannerTone.Success,
-                FailedSessionAction.None);
-        }
-        catch (OperationCanceledException) when (_viewCts.IsCancellationRequested)
-        {
-            // View disposed or signing out; skip UI updates.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            ShowSessionBanner(ex.Message, BannerTone.Error, FailedSessionAction.RefreshSession);
-        }
-        catch (Exception)
-        {
-            ShowSessionBanner(
-                "An unexpected error occurred while refreshing session metadata.",
-                BannerTone.Error,
-                FailedSessionAction.RefreshSession);
+                result.Message ?? string.Empty,
+                result.Tone,
+                result.RetryAction);
         }
         finally
         {
@@ -572,10 +461,10 @@ public sealed class SettingsView : UserControl, IScrollHost
         }
     }
 
-    private Task RetryFailedSessionActionAsync() => _lastFailedSessionAction switch
+    private Task RetryFailedSessionActionAsync() => _controller.LastFailedSessionAction switch
     {
-        FailedSessionAction.TestConnection => TestActiveConnectionAsync(),
-        FailedSessionAction.RefreshSession => RefreshSessionAsync(),
+        SettingsFailedSessionAction.TestConnection => TestActiveConnectionAsync(),
+        SettingsFailedSessionAction.RefreshSession => RefreshSessionAsync(),
         _ => Task.CompletedTask,
     };
 
@@ -593,11 +482,11 @@ public sealed class SettingsView : UserControl, IScrollHost
             _btnRefreshSession.Text = "Refresh Session";
         }
 
-        bool hasMultipleDatabases = _api.Session.TenantDatabases.Count > 1;
+        bool hasMultipleDatabases = _controller.HasMultipleDatabases;
         _cmbTenantDatabases.Enabled = !busy && hasMultipleDatabases;
         _btnSwitchDatabase.Enabled = !busy && hasMultipleDatabases;
-        _btnTestConnection.Enabled = !busy && _api.Session.TenantDatabases.Count > 0;
-        _btnRefreshSession.Enabled = !busy && _api.Session.IsAuthenticated;
+        _btnTestConnection.Enabled = !busy && _controller.HasAnyDatabases;
+        _btnRefreshSession.Enabled = !busy && _controller.IsAuthenticated;
         _btnSessionRetry.Enabled = !busy;
     }
 
@@ -615,41 +504,35 @@ public sealed class SettingsView : UserControl, IScrollHost
             return;
         }
 
-        if (!ApiConnectionSettings.TryValidateBaseUrl(
-                _txtBaseUrl.Text,
-                out string normalizedUrl,
-                out string validationError))
+        var evaluation = _controller.EvaluateBaseUrlChange(_txtBaseUrl.Text);
+        if (!evaluation.IsValid)
         {
-            ShowBanner(_connectionBanner, _lblConnectionStatus, validationError, BannerTone.Error);
-            _connectionBannerTone = BannerTone.Error;
+            ShowBanner(_connectionBanner, _lblConnectionStatus, evaluation.ErrorMessage ?? string.Empty, SettingsBannerTone.Error);
+            _connectionBannerTone = SettingsBannerTone.Error;
             _txtBaseUrl.Focus();
             _txtBaseUrl.SelectAll();
             return;
         }
 
-        _txtBaseUrl.Text = normalizedUrl;
+        _txtBaseUrl.Text = evaluation.NormalizedUrl;
 
-        string currentBaseUrl = _api.Settings.BaseUrl;
-        if (string.Equals(normalizedUrl, currentBaseUrl, StringComparison.OrdinalIgnoreCase))
+        if (evaluation.IsUnchanged)
         {
-            _api.Settings.UpdateBaseUrl(normalizedUrl);
+            var saveResult = _controller.ApplyBaseUrl(evaluation.NormalizedUrl);
             ShowBanner(
                 _connectionBanner,
                 _lblConnectionStatus,
-                $"API Base URL is already set to {normalizedUrl}. No sign-out is required.",
-                BannerTone.Success);
-            _connectionBannerTone = BannerTone.Success;
+                saveResult.Message ?? string.Empty,
+                saveResult.Tone);
+            _connectionBannerTone = saveResult.Tone;
             return;
         }
 
-        if (_api.Session.IsAuthenticated)
+        if (evaluation.RequiresConfirmation)
         {
             var confirm = MessageBox.Show(
                 FindForm(),
-                $"Changing the API Base URL from:\n  {currentBaseUrl}\nto:\n  {normalizedUrl}\n\n" +
-                "Your active session token belongs to the previous server and will not be redirected silently. " +
-                "Saving the new Base URL will sign you out and return to the Sign In screen.\n\n" +
-                "Do you want to save the new API Base URL and sign out now?",
+                evaluation.ConfirmationMessage,
                 AppInfo.ApplicationName,
                 MessageBoxButtons.YesNo,
                 MessageBoxIcon.Warning,
@@ -660,9 +543,9 @@ public sealed class SettingsView : UserControl, IScrollHost
                 ShowBanner(
                     _connectionBanner,
                     _lblConnectionStatus,
-                    $"API Base URL change cancelled. Your active session remains connected to {currentBaseUrl}.",
-                    BannerTone.Info);
-                _connectionBannerTone = BannerTone.Info;
+                    _controller.BuildBaseUrlChangeCancelledMessage(evaluation.CurrentBaseUrl),
+                    SettingsBannerTone.Info);
+                _connectionBannerTone = SettingsBannerTone.Info;
                 return;
             }
         }
@@ -671,7 +554,7 @@ public sealed class SettingsView : UserControl, IScrollHost
         _viewCts.Cancel();
         ClearPasswordInputs();
 
-        _api.Settings.UpdateBaseUrl(normalizedUrl);
+        _controller.ApplyBaseUrl(evaluation.NormalizedUrl);
         ReauthenticationRequested?.Invoke(this, EventArgs.Empty);
     }
 
@@ -695,108 +578,60 @@ public sealed class SettingsView : UserControl, IScrollHost
         string newPassword = _txtNewPassword.Text;
         string confirmPassword = _txtConfirmPassword.Text;
 
-        if (string.IsNullOrWhiteSpace(currentPassword))
+        var validation = _controller.ValidateChangePassword(currentPassword, newPassword, confirmPassword);
+        if (!validation.IsValid)
         {
-            ShowPasswordBanner("Current password is required.", BannerTone.Error);
-            _txtCurrentPassword.Focus();
-            return;
-        }
-
-        if (currentPassword.Length > 128)
-        {
-            ShowPasswordBanner("Current password cannot exceed 128 characters.", BannerTone.Error);
-            _txtCurrentPassword.Focus();
-            return;
-        }
-
-        if (string.IsNullOrWhiteSpace(newPassword))
-        {
-            ShowPasswordBanner("New password is required.", BannerTone.Error);
-            _txtNewPassword.Focus();
-            return;
-        }
-
-        if (newPassword.Length > 128)
-        {
-            ShowPasswordBanner("New password cannot exceed 128 characters.", BannerTone.Error);
-            _txtNewPassword.Focus();
-            return;
-        }
-
-        if (string.Equals(currentPassword, newPassword, StringComparison.Ordinal))
-        {
-            ShowPasswordBanner("New password must be different from your current password.", BannerTone.Error);
-            _txtNewPassword.Focus();
-            return;
-        }
-
-        if (!string.Equals(newPassword, confirmPassword, StringComparison.Ordinal))
-        {
-            ShowPasswordBanner("New password and confirmation do not match.", BannerTone.Error);
-            _txtConfirmPassword.Focus();
+            ShowPasswordBanner(validation.ErrorMessage ?? string.Empty, SettingsBannerTone.Error);
+            FocusPasswordField(validation.InvalidField, selectAll: false);
             return;
         }
 
         SetPasswordBusyState(true);
-        ShowPasswordBanner("Updating password on the server...", BannerTone.Info);
+        ShowPasswordBanner("Updating password on the server...", SettingsBannerTone.Info);
 
         try
         {
-            var response = await _api.ChangePasswordAsync(currentPassword, newPassword, _viewCts.Token);
-            if (_disposed || IsDisposed)
+            var result = await _controller.ChangePasswordAsync(
+                currentPassword,
+                newPassword,
+                confirmPassword,
+                _viewCts.Token);
+
+            if (_disposed || IsDisposed || result.WasCanceled)
             {
                 return;
             }
 
-            ClearPasswordInputs();
-
-            string message = string.IsNullOrWhiteSpace(response.Message)
-                ? "Password changed successfully. Please sign in again with your new password."
-                : response.Message;
-
-            ShowPasswordBanner(message, BannerTone.Success);
-
-            _isTransitioningOut = true;
-            _viewCts.Cancel();
-
-            MessageBox.Show(
-                FindForm(),
-                message,
-                AppInfo.ApplicationName,
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
-
-            ReauthenticationRequested?.Invoke(this, EventArgs.Empty);
-        }
-        catch (OperationCanceledException) when (_viewCts.IsCancellationRequested)
-        {
-            // View disposed or signing out; skip UI updates.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
+            if (result.SessionExpired)
             {
                 ClearPasswordInputs();
                 return;
             }
 
+            if (result.Succeeded)
+            {
+                ClearPasswordInputs();
+
+                string message = result.Message ?? string.Empty;
+                ShowPasswordBanner(message, SettingsBannerTone.Success);
+
+                _isTransitioningOut = true;
+                _viewCts.Cancel();
+
+                MessageBox.Show(
+                    FindForm(),
+                    message,
+                    AppInfo.ApplicationName,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+
+                ReauthenticationRequested?.Invoke(this, EventArgs.Empty);
+                return;
+            }
+
             // Preserve user inputs on API validation/error responses so corrections are easy.
-            ShowPasswordBanner(ex.Message, BannerTone.Error);
-            if (ex.Message.Contains("Current password is incorrect", StringComparison.OrdinalIgnoreCase))
-            {
-                _txtCurrentPassword.Focus();
-                _txtCurrentPassword.SelectAll();
-            }
-            else if (ex.IsBadRequest)
-            {
-                _txtNewPassword.Focus();
-            }
-        }
-        catch (Exception)
-        {
-            ShowPasswordBanner(
-                "An unexpected error occurred while changing your password. Please try again.",
-                BannerTone.Error);
+            ShowPasswordBanner(result.Message ?? string.Empty, SettingsBannerTone.Error);
+            FocusPasswordField(result.FocusField, result.SelectFocusedFieldText);
         }
         finally
         {
@@ -804,6 +639,28 @@ public sealed class SettingsView : UserControl, IScrollHost
             {
                 SetPasswordBusyState(false);
             }
+        }
+    }
+
+    private void FocusPasswordField(SettingsPasswordField field, bool selectAll)
+    {
+        TextBox? target = field switch
+        {
+            SettingsPasswordField.CurrentPassword => _txtCurrentPassword,
+            SettingsPasswordField.NewPassword => _txtNewPassword,
+            SettingsPasswordField.ConfirmPassword => _txtConfirmPassword,
+            _ => null,
+        };
+
+        if (target is null)
+        {
+            return;
+        }
+
+        target.Focus();
+        if (selectAll)
+        {
+            target.SelectAll();
         }
     }
 
@@ -874,21 +731,20 @@ public sealed class SettingsView : UserControl, IScrollHost
         LayoutCanvas();
     }
 
-    private void ShowSessionBanner(string message, BannerTone tone, FailedSessionAction retryAction)
+    private void ShowSessionBanner(string message, SettingsBannerTone tone, SettingsFailedSessionAction retryAction)
     {
         _sessionBannerTone = tone;
-        _lastFailedSessionAction = retryAction;
-        _btnSessionRetry.Visible = retryAction != FailedSessionAction.None;
+        _btnSessionRetry.Visible = retryAction != SettingsFailedSessionAction.None;
         ShowBanner(_sessionBanner, _lblSessionStatus, message, tone);
     }
 
-    private void ShowPasswordBanner(string message, BannerTone tone)
+    private void ShowPasswordBanner(string message, SettingsBannerTone tone)
     {
         _passwordBannerTone = tone;
         ShowBanner(_passwordBanner, _lblPasswordStatus, message, tone);
     }
 
-    private void ShowBanner(Panel banner, Label label, string message, BannerTone tone)
+    private void ShowBanner(Panel banner, Label label, string message, SettingsBannerTone tone)
     {
         label.Text = message;
         ApplyBannerPalette(banner, label, tone);
@@ -924,7 +780,8 @@ public sealed class SettingsView : UserControl, IScrollHost
             int cardWidth = Math.Min(width, this.Px(820));
             int cardGap = this.Px(18);
 
-            _pageTitle.Bounds = new Rectangle(pad, pad, width, this.Px(64));
+        int titleH = this.Px(PageTitle.RecommendedLogicalHeight(!string.IsNullOrEmpty(_pageTitle.Eyebrow)));
+        _pageTitle.Bounds = new Rectangle(pad, pad, width, titleH);
 
             int y = _pageTitle.Bottom + this.Px(16);
 
@@ -1321,15 +1178,15 @@ public sealed class SettingsView : UserControl, IScrollHost
         return Math.Max(minimumHeight, measured.Height + this.Px(4));
     }
 
-    private static void ApplyBannerPalette(Panel banner, Label label, BannerTone tone)
+    private static void ApplyBannerPalette(Panel banner, Label label, SettingsBannerTone tone)
     {
         switch (tone)
         {
-            case BannerTone.Success:
+            case SettingsBannerTone.Success:
                 banner.BackColor = Theme.GetBadgeColors("Available").Back;
                 label.ForeColor = Theme.PositiveDelta;
                 break;
-            case BannerTone.Error:
+            case SettingsBannerTone.Error:
                 banner.BackColor = Theme.Blend(Theme.NegativeDelta, Theme.White, 0.10f);
                 label.ForeColor = Theme.NegativeDelta;
                 break;
@@ -1388,42 +1245,4 @@ public sealed class SettingsView : UserControl, IScrollHost
         ForeColor = Theme.TextPrimary,
         TextAlign = ContentAlignment.MiddleLeft,
     };
-
-    private enum BannerTone
-    {
-        Info,
-        Success,
-        Error,
-    }
-
-    private enum FailedSessionAction
-    {
-        None,
-        RefreshSession,
-        TestConnection,
-    }
-
-    private sealed class TenantDatabaseOption
-    {
-        public TenantDatabaseSummaryDto Database { get; }
-        private readonly bool _isDefault;
-
-        public TenantDatabaseOption(TenantDatabaseSummaryDto database, bool isDefault)
-        {
-            Database = database;
-            _isDefault = isDefault;
-        }
-
-        public override string ToString()
-        {
-            string name = string.IsNullOrWhiteSpace(Database.CompanyName)
-                ? $"Database #{Database.CompanyDatabaseId}"
-                : Database.CompanyName.Trim();
-            string code = string.IsNullOrWhiteSpace(Database.CompanyCode)
-                ? string.Empty
-                : $" ({Database.CompanyCode.Trim()})";
-            string suffix = _isDefault ? " [Default]" : string.Empty;
-            return $"{name}{code} — ID #{Database.CompanyDatabaseId}{suffix}";
-        }
-    }
 }

@@ -1,3 +1,4 @@
+using RealEstate.desktop.Controllers;
 using RealEstate.desktop.Controls;
 using RealEstate.desktop.Forms;
 using RealEstate.desktop.Services;
@@ -6,7 +7,7 @@ using RealEstate.desktop.Styling;
 namespace RealEstate.desktop.Views;
 
 /// <summary>
-/// Admin-only Agents & Users screen backed by /companies/{companyId}/users.
+/// Admin-only Agents &amp; Users screen backed by <see cref="AgentsUsersController"/> (/companies/{companyId}/users).
 /// Agents never see or access this page via sidebar/navigation and the UI enforces an internal Admin guard.
 /// </summary>
 public sealed class AgentsUsersView : UserControl, IScrollHost
@@ -18,17 +19,7 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         Error,
     }
 
-    private sealed record RoleFilterOption(string Label, string? ApiRole)
-    {
-        public override string ToString() => Label;
-    }
-
-    private sealed record StatusFilterOption(string Label, bool? IsActive)
-    {
-        public override string ToString() => Label;
-    }
-
-    private readonly CrmApiClient _api;
+    private readonly AgentsUsersController _controller;
     private readonly CancellationTokenSource _viewCts = new();
     private CancellationTokenSource? _loadCts;
 
@@ -63,13 +54,13 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("User", 132, 138f),
-        new("Email", 154, 175f),
-        new("Phone", 142, 114f),
-        new("Role", 86, 80f),
-        new("Status", 90, 82f),
-        new("Lockout", 104, 92f),
-        new("Created", 120, 112f),
+        new("User", 164, 148f),
+        new("Email", 196, 185f),
+        new("Phone", 148, 120f),
+        new("Role", 98, 84f),
+        new("Status", 108, 86f),
+        new("Lockout", 122, 98f),
+        new("Created", 140, 118f),
     ];
 
     private readonly BufferedPanel? _footerPanel;
@@ -77,10 +68,8 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
 
     private readonly Label? _lblAccessDenied;
 
-    private List<CompanyUserDto> _users = [];
     private bool _isLoading;
     private bool _isMutating;
-    private bool _hasLoadError;
     private bool _isBindingGrid;
     private bool _isSyncingFilters;
     private bool _isInitialized;
@@ -88,11 +77,16 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
     private bool _disposed;
     private int _scrollOffset;
 
-    private bool IsAdmin => _api.Session.IsAdmin;
+    private bool IsAdmin => _controller.IsAdmin;
 
     public AgentsUsersView(CrmApiClient api)
+        : this(new AgentsUsersController(api))
     {
-        _api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public AgentsUsersView(AgentsUsersController controller)
+    {
+        _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         SuspendLayout();
         try
@@ -114,11 +108,10 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
             _canvas.BackColor = Theme.Canvas;
             _canvas.Layout += (_, _) => LayoutCanvas();
 
-            string companyName = _api.Session.Company?.CompanyName ?? "Active Company";
             _pageTitle = new PageTitle
             {
                 Title = "Agents & Users",
-                Subtitle = $"{companyName} — Manage company user accounts, roles, access status, and lockouts",
+                Subtitle = _controller.BuildHeaderSubtitle(),
             };
 
             if (!IsAdmin)
@@ -167,12 +160,9 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
             ForeColor = Theme.TextPrimary,
         };
         _cmbRoleFilter.Items.AddRange(
-        [
-            new RoleFilterOption("All Roles", null),
-            new RoleFilterOption(AppRoles.Admin, AppRoles.Admin),
-            new RoleFilterOption(AppRoles.Agent, AppRoles.Agent),
-        ]);
+            _controller.GetRoleFilterOptions().Cast<object>().ToArray());
         _cmbRoleFilter.SelectedIndex = 0;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbRoleFilter, this);
         _cmbRoleFilter.SelectedIndexChanged += async (_, _) =>
         {
             if (!_isSyncingFilters) await LoadUsersAsync();
@@ -185,12 +175,9 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
             ForeColor = Theme.TextPrimary,
         };
         _cmbStatusFilter.Items.AddRange(
-        [
-            new StatusFilterOption("All Accounts", null),
-            new StatusFilterOption("Active Only", true),
-            new StatusFilterOption("Inactive Only", false),
-        ]);
+            _controller.GetStatusFilterOptions().Cast<object>().ToArray());
         _cmbStatusFilter.SelectedIndex = 0;
+        GridStyler.ConfigureAutoDropDownWidth(_cmbStatusFilter, this);
         _cmbStatusFilter.SelectedIndexChanged += async (_, _) =>
         {
             if (!_isSyncingFilters) await LoadUsersAsync();
@@ -713,57 +700,32 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         _loadCts = cts;
 
         _isLoading = true;
-        _hasLoadError = false;
         UpdateActionState();
         UpdateFooterAndEmptyState(_grid?.Rows.Count ?? 0);
 
         var query = new CompanyUsersQuery
         {
-            Role = (_cmbRoleFilter?.SelectedItem as RoleFilterOption)?.ApiRole,
-            IsActive = (_cmbStatusFilter?.SelectedItem as StatusFilterOption)?.IsActive,
+            Role = (_cmbRoleFilter?.SelectedItem as UserRoleFilterOption)?.ApiRole,
+            IsActive = (_cmbStatusFilter?.SelectedItem as UserStatusFilterOption)?.IsActive,
         };
 
         try
         {
-            var users = await _api.GetCompanyUsersAsync(query, cts.Token);
-            if (IsDisposed || cts.IsCancellationRequested)
+            var result = await _controller.LoadUsersAsync(query, cts.Token);
+            if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired)
             {
                 return;
             }
 
-            _users = users;
-            _hasLoadError = false;
+            if (!result.Succeeded)
+            {
+                BindFilteredGrid(clearSelection: true);
+                ShowBanner(result.ErrorMessage ?? "Unable to load company users.", BannerKind.Error, showRetry: true);
+                return;
+            }
+
             HideBanner();
             BindFilteredGrid(selectUserIdAfterLoad, clearSelection);
-        }
-        catch (OperationCanceledException)
-        {
-            // Superseded by newer filter request or view disposal.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated)
-            {
-                return;
-            }
-
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _users = [];
-                _hasLoadError = true;
-                BindFilteredGrid(clearSelection: true);
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed && !cts.IsCancellationRequested)
-            {
-                _users = [];
-                _hasLoadError = true;
-                BindFilteredGrid(clearSelection: true);
-                ShowBanner($"Unexpected error while loading company users: {ex.Message}", BannerKind.Error, showRetry: true);
-            }
         }
         finally
         {
@@ -784,15 +746,7 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         if (_grid is null || _txtSearch is null) return;
 
         string? targetId = clearSelection ? null : (selectUserIdAfterLoad ?? GetSelectedUser()?.Id);
-        string query = _txtSearch.Text.Trim();
-
-        IEnumerable<CompanyUserDto> filtered = _users;
-        if (!string.IsNullOrEmpty(query))
-        {
-            filtered = filtered.Where(u => MatchesSearch(u, query));
-        }
-
-        var list = filtered.ToList();
+        var list = _controller.FilterUsers(_txtSearch.Text);
 
         _isBindingGrid = true;
         try
@@ -804,7 +758,7 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
             for (int i = 0; i < list.Count; i++)
             {
                 var u = list[i];
-                bool isSelf = string.Equals(u.Id, _api.Session.User?.Id, StringComparison.Ordinal);
+                bool isSelf = _controller.IsCurrentUser(u.Id);
                 string userLabel = isSelf ? $"{u.DisplayName} (You)" : u.DisplayName;
                 string lockoutText = u.IsLockedOut
                     ? "Locked Out"
@@ -850,16 +804,6 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         UpdateFooterAndEmptyState(list.Count);
     }
 
-    private static bool MatchesSearch(CompanyUserDto user, string query) =>
-        user.DisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-        RealEstate.desktop.Common.InputValidation.FormatFullName(user.FirstName, null, user.LastName)
-            .Contains(query, StringComparison.OrdinalIgnoreCase) ||
-        user.Email.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-        (!string.IsNullOrWhiteSpace(user.PhoneNumber) && user.PhoneNumber.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-        user.RoleLabel.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-        user.StatusLabel.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-        (user.IsLockedOut && "Locked Out".Contains(query, StringComparison.OrdinalIgnoreCase));
-
     private void UpdateFooterAndEmptyState(int visibleCount)
     {
         if (_lblFooterSummary is null || _lblEmptyState is null || _grid is null ||
@@ -868,24 +812,26 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
             return;
         }
 
+        var users = _controller.Users;
+
         if (_isLoading)
         {
             _lblFooterSummary.Text = "Loading company users from API...";
         }
-        else if (_hasLoadError)
+        else if (_controller.HasLoadError)
         {
             _lblFooterSummary.Text = "Unable to load company users.";
         }
         else
         {
-            int activeAdmins = _users.Count(u => u.IsActive && AppRoles.IsAdmin(u.Role));
-            int activeAgents = _users.Count(u => u.IsActive && AppRoles.IsAgent(u.Role));
-            int lockedCount = _users.Count(u => u.IsLockedOut);
+            int activeAdmins = users.Count(u => u.IsActive && AppRoles.IsAdmin(u.Role));
+            int activeAgents = users.Count(u => u.IsActive && AppRoles.IsAgent(u.Role));
+            int lockedCount = users.Count(u => u.IsLockedOut);
 
-            string searchNote = visibleCount != _users.Count ? $" ({visibleCount} matching search)" : string.Empty;
+            string searchNote = visibleCount != users.Count ? $" ({visibleCount} matching search)" : string.Empty;
             string lockNote = lockedCount > 0 ? $" • {lockedCount} locked out" : string.Empty;
             _lblFooterSummary.Text =
-                $"Showing {_users.Count} user(s){searchNote} • Active Admins: {activeAdmins} • Active Agents: {activeAgents}{lockNote}";
+                $"Showing {users.Count} user(s){searchNote} • Active Admins: {activeAdmins} • Active Agents: {activeAgents}{lockNote}";
         }
 
         if (_grid.Rows.Count > 0)
@@ -898,11 +844,11 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         {
             _lblEmptyState.Text = "Loading company users...";
         }
-        else if (_hasLoadError)
+        else if (_controller.HasLoadError)
         {
             _lblEmptyState.Text = "Unable to load company users. Use Retry above to try again.";
         }
-        else if (_users.Count == 0)
+        else if (users.Count == 0)
         {
             bool hasFilters = _cmbRoleFilter.SelectedIndex > 0 || _cmbStatusFilter.SelectedIndex > 0;
             _lblEmptyState.Text = hasFilters
@@ -935,55 +881,25 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         }
 
         var selected = GetSelectedUser();
-        bool hasSelection = selected is not null;
         bool busy = _isLoading || _isMutating;
+        bool unfilteredView = _cmbStatusFilter.SelectedIndex == 0 && _cmbRoleFilter.SelectedIndex == 0;
+        var state = _controller.EvaluateActionState(selected, busy, unfilteredView);
 
-        _cmbRoleFilter.Enabled = !busy;
-        _cmbStatusFilter.Enabled = !busy;
-        _btnResetFilters.Enabled = !busy;
-        _btnRefresh.Enabled = !busy;
-        _btnRetry.Enabled = !busy;
-        if (_btnAddUser is not null) _btnAddUser.Enabled = !busy;
+        _cmbRoleFilter.Enabled = state.CanEditFilters;
+        _cmbStatusFilter.Enabled = state.CanEditFilters;
+        _btnResetFilters.Enabled = state.CanEditFilters;
+        _btnRefresh.Enabled = state.CanRefresh;
+        _btnRetry.Enabled = state.CanRetry;
+        if (_btnAddUser is not null) _btnAddUser.Enabled = state.CanAddUser;
 
-        bool isSelf = selected is not null && string.Equals(selected.Id, _api.Session.User?.Id, StringComparison.Ordinal);
+        _btnDetails.Enabled = state.CanViewDetails;
+        _btnEdit.Enabled = state.CanEdit;
+        _btnActivate.Enabled = state.CanActivate;
+        _btnDeactivate.Enabled = state.CanDeactivate;
+        _btnResetPassword.Enabled = state.CanResetPassword;
+        _btnUnlock.Enabled = state.CanUnlock;
 
-        _btnDetails.Enabled = !busy && hasSelection;
-        _btnEdit.Enabled = !busy && hasSelection;
-        _btnActivate.Enabled = !busy && selected is not null && !selected.IsActive;
-        _btnDeactivate.Enabled = !busy && selected is not null && selected.IsActive && !isSelf;
-        _btnResetPassword.Enabled = !busy && hasSelection;
-        _btnUnlock.Enabled = !busy && selected is not null && (selected.IsLockedOut || selected.AccessFailedCount > 0);
-
-        _lblActionHint.Text = BuildActionHint(selected, isSelf);
-    }
-
-    private string BuildActionHint(CompanyUserDto? selected, bool isSelf)
-    {
-        if (selected is null)
-        {
-            return "Select a company user to inspect details, edit profile/role, activate/deactivate, reset password, or unlock.";
-        }
-
-        if (isSelf)
-        {
-            return $"{selected.DisplayName} (You) — self-demotion and self-deactivation are blocked by server policy.";
-        }
-
-        if (selected.IsLockedOut)
-        {
-            string until = selected.LockoutEnd.HasValue
-                ? $" until {LeadDialogHelper.FormatTimestamp(selected.LockoutEnd.Value.UtcDateTime)}"
-                : string.Empty;
-            return $"{selected.DisplayName} is Locked Out{until}. Click Unlock to clear lockout and reset failed attempts.";
-        }
-
-        int activeAdmins = _users.Count(u => u.IsActive && AppRoles.IsAdmin(u.Role));
-        if (selected.IsActive && AppRoles.IsAdmin(selected.Role) && activeAdmins <= 1 && _cmbStatusFilter?.SelectedIndex == 0 && _cmbRoleFilter?.SelectedIndex == 0)
-        {
-            return $"{selected.DisplayName} is the last active Administrator — deactivating or demoting will be rejected to preserve Admin access.";
-        }
-
-        return $"{selected.DisplayName} ({selected.RoleLabel}) — Status: {selected.StatusLabel}.";
+        _lblActionHint.Text = state.ActionHint;
     }
 
     // =======================================================================
@@ -995,18 +911,14 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         var selected = GetSelectedUser();
         if (selected is null || IsDisposed) return;
 
-        using var dialog = new UserDetailsDialog(_api, selected);
+        using var dialog = new UserDetailsDialog(_controller, selected);
         dialog.ShowDialog(FindForm());
 
-        if (!IsDisposed && _api.Session.IsAuthenticated &&
-            string.Equals(dialog.CurrentUser.Id, selected.Id, StringComparison.Ordinal))
+        if (!IsDisposed && _controller.IsAuthenticated &&
+            string.Equals(dialog.CurrentUser.Id, selected.Id, StringComparison.Ordinal) &&
+            _controller.TryUpdateCachedUser(dialog.CurrentUser))
         {
-            int idx = _users.FindIndex(u => string.Equals(u.Id, selected.Id, StringComparison.Ordinal));
-            if (idx >= 0)
-            {
-                _users[idx] = dialog.CurrentUser;
-                BindFilteredGrid(selectUserIdAfterLoad: selected.Id);
-            }
+            BindFilteredGrid(selectUserIdAfterLoad: selected.Id);
         }
     }
 
@@ -1014,12 +926,12 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
     {
         if (!IsAdmin || _isLoading || _isMutating || IsDisposed) return;
 
-        using var dialog = new UserEditorDialog(_api);
+        using var dialog = new UserEditorDialog(_controller);
         if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !IsDisposed)
         {
             var saved = dialog.SavedUser;
             await LoadUsersAsync(selectUserIdAfterLoad: saved?.Id);
-            if (!_hasLoadError && saved is not null && !IsDisposed)
+            if (!_controller.HasLoadError && saved is not null && !IsDisposed)
             {
                 ShowBanner($"Created user '{saved.DisplayName}' ({saved.RoleLabel}).", BannerKind.Success, showRetry: false);
             }
@@ -1033,25 +945,17 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         var selected = GetSelectedUser();
         if (selected is null) return;
 
-        using var dialog = new UserEditorDialog(_api, selected);
+        using var dialog = new UserEditorDialog(_controller, selected);
         if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !IsDisposed)
         {
             var saved = dialog.SavedUser;
-            if (saved is not null && string.Equals(saved.Id, _api.Session.User?.Id, StringComparison.Ordinal))
+            if (saved is not null)
             {
-                try
-                {
-                    var refreshed = await _api.GetCurrentUserAsync(_viewCts.Token);
-                    _api.Session.UpdateFromCurrentUser(refreshed);
-                }
-                catch
-                {
-                    // Non-fatal; user grid refresh below still shows saved profile.
-                }
+                await _controller.RefreshCurrentUserSessionIfSelfAsync(saved.Id, _viewCts.Token);
             }
 
             await LoadUsersAsync(selectUserIdAfterLoad: saved?.Id ?? selected.Id);
-            if (!_hasLoadError && saved is not null && !IsDisposed)
+            if (!_controller.HasLoadError && saved is not null && !IsDisposed)
             {
                 ShowBanner($"Updated user '{saved.DisplayName}' ({saved.RoleLabel}).", BannerKind.Success, showRetry: false);
             }
@@ -1065,7 +969,7 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         var selected = GetSelectedUser();
         if (selected is null) return;
 
-        using var dialog = new ResetUserPasswordDialog(_api, selected);
+        using var dialog = new ResetUserPasswordDialog(_controller, selected);
         if (dialog.ShowDialog(FindForm()) == DialogResult.OK && !IsDisposed)
         {
             string msg = string.IsNullOrWhiteSpace(dialog.ResultMessage)
@@ -1073,7 +977,7 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
                 : dialog.ResultMessage;
 
             await LoadUsersAsync(selectUserIdAfterLoad: selected.Id);
-            if (!_hasLoadError && _api.Session.IsAuthenticated && !IsDisposed)
+            if (!_controller.HasLoadError && _controller.IsAuthenticated && !IsDisposed)
             {
                 ShowBanner(msg, BannerKind.Success, showRetry: false);
             }
@@ -1087,8 +991,7 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
         var selected = GetSelectedUser();
         if (selected is null || selected.IsActive == activate) return;
 
-        bool isSelf = string.Equals(selected.Id, _api.Session.User?.Id, StringComparison.Ordinal);
-        if (!activate && isSelf)
+        if (!activate && _controller.IsCurrentUser(selected.Id))
         {
             ShowBanner("Administrators cannot deactivate their own account.", BannerKind.Error, showRetry: false);
             return;
@@ -1111,8 +1014,7 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
 
         await ExecuteDirectMutationAsync(
             activate ? $"Activating '{selected.DisplayName}'..." : $"Deactivating '{selected.DisplayName}'...",
-            () => _api.UpdateCompanyUserStatusAsync(selected.Id, activate, _viewCts.Token),
-            updated => $"{(updated.IsActive ? "Activated" : "Deactivated")} '{updated.DisplayName}'.");
+            () => _controller.ChangeUserStatusAsync(selected, activate, _viewCts.Token));
     }
 
     private async Task UnlockSelectedUserAsync()
@@ -1134,14 +1036,12 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
 
         await ExecuteDirectMutationAsync(
             $"Unlocking '{selected.DisplayName}'...",
-            () => _api.UnlockCompanyUserAsync(selected.Id, _viewCts.Token),
-            updated => $"Unlocked account for '{updated.DisplayName}' and reset failed attempt counter.");
+            () => _controller.UnlockUserAsync(selected, _viewCts.Token));
     }
 
     private async Task ExecuteDirectMutationAsync(
         string progressMessage,
-        Func<Task<CompanyUserDto>> apiOperation,
-        Func<CompanyUserDto, string> successMessage)
+        Func<Task<CompanyUserMutationResult>> controllerOperation)
     {
         _isMutating = true;
         UpdateActionState();
@@ -1149,33 +1049,23 @@ public sealed class AgentsUsersView : UserControl, IScrollHost
 
         try
         {
-            var updated = await apiOperation();
-            if (IsDisposed) return;
+            var result = await controllerOperation();
+            if (IsDisposed || result.WasCanceled || result.SessionExpired)
+            {
+                return;
+            }
+
+            if (!result.Succeeded || result.User is null)
+            {
+                ShowBanner(result.ErrorMessage ?? "User account update failed.", BannerKind.Error, showRetry: true);
+                return;
+            }
 
             _isMutating = false;
-            await LoadUsersAsync(selectUserIdAfterLoad: updated.Id);
-            if (!_hasLoadError && !IsDisposed)
+            await LoadUsersAsync(selectUserIdAfterLoad: result.User.Id);
+            if (!_controller.HasLoadError && !IsDisposed && !string.IsNullOrWhiteSpace(result.SuccessMessage))
             {
-                ShowBanner(successMessage(updated), BannerKind.Success, showRetry: false);
-            }
-        }
-        catch (OperationCanceledException) when (_viewCts.IsCancellationRequested)
-        {
-            // View disposed while mutating user.
-        }
-        catch (ApiClientException ex)
-        {
-            if (ex.IsUnauthorized && !_api.Session.IsAuthenticated) return;
-            if (!IsDisposed)
-            {
-                ShowBanner(ex.Message, BannerKind.Error, showRetry: true);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (!IsDisposed)
-            {
-                ShowBanner($"Unexpected error: {ex.Message}", BannerKind.Error, showRetry: true);
+                ShowBanner(result.SuccessMessage, BannerKind.Success, showRetry: false);
             }
         }
         finally
