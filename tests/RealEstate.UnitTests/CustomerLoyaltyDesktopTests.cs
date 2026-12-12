@@ -58,6 +58,7 @@ public sealed class CustomerLoyaltyDesktopTests
         public Func<CancellationToken, Task<List<LoyaltyTierConfigDto>>>? OnGetTiers { get; set; }
         public Func<string, UpdateLoyaltyTierConfigRequestDto, CancellationToken, Task<UpdateLoyaltyTierConfigResponseDto>>? OnUpdateTier { get; set; }
         public Func<CancellationToken, Task<CustomerLoyaltySummaryResponseDto>>? OnGetSummary { get; set; }
+        public Func<int, int, CancellationToken, Task<PaginatedCustomerLoyaltyResponseDto>>? OnGetLoyaltyCustomers { get; set; }
         public Func<int, CancellationToken, Task<CustomerLoyaltyDetailResponseDto>>? OnGetCustomerDetail { get; set; }
         public Func<CancellationToken, Task<LoyaltyRecalculationResponseDto>>? OnRecalculateAll { get; set; }
         public Func<int, CancellationToken, Task<CustomerLoyaltyDetailResponseDto>>? OnRecalculateCustomer { get; set; }
@@ -81,6 +82,7 @@ public sealed class CustomerLoyaltyDesktopTests
         public Task<List<LoyaltyTierConfigDto>> GetLoyaltyTiersAsync(CancellationToken ct) => OnGetTiers!(ct);
         public Task<UpdateLoyaltyTierConfigResponseDto> UpdateLoyaltyTierAsync(string tierCode, UpdateLoyaltyTierConfigRequestDto req, CancellationToken ct) => OnUpdateTier!(tierCode, req, ct);
         public Task<CustomerLoyaltySummaryResponseDto> GetLoyaltySummaryAsync(CancellationToken ct) => OnGetSummary!(ct);
+        public Task<PaginatedCustomerLoyaltyResponseDto> GetLoyaltyCustomersAsync(int page, int pageSize, CancellationToken ct) => OnGetLoyaltyCustomers!(page, pageSize, ct);
         public Task<CustomerLoyaltyDetailResponseDto> GetCustomerLoyaltyDetailAsync(int customerId, CancellationToken ct) => OnGetCustomerDetail!(customerId, ct);
         public Task<LoyaltyRecalculationResponseDto> RecalculateAllLoyaltyAsync(CancellationToken ct) => OnRecalculateAll!(ct);
         public Task<CustomerLoyaltyDetailResponseDto> RecalculateCustomerLoyaltyAsync(int customerId, CancellationToken ct) => OnRecalculateCustomer!(customerId, ct);
@@ -866,6 +868,45 @@ public sealed class CustomerLoyaltyDesktopTests
         var updatedLead = await agentClient.UpdateLeadAsync(77, new SaveLeadDto { LeadType = "Buyer", Status = "New", FirstName = "A", LastName = "B", Email = "a@b.test", ClearReferral = true });
         Assert.Null(updatedLead.ReferredByCustomerId);
         Assert.Contains("\"clearReferral\":true", handler.Requests[^1].Body);
+    }
+
+    [Fact]
+    public async Task CrmApiClient_GetLoyaltyCustomers_UsesExpectedRouteAndQueryParams()
+    {
+        var handler = new RecordingHttpMessageHandler((req, _) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath.EndsWith("/loyalty/customers", StringComparison.Ordinal))
+            {
+                return JsonResponse(new PaginatedCustomerLoyaltyResponseDto
+                {
+                    Page = 2,
+                    PageSize = 50,
+                    TotalCount = 1,
+                    TotalPages = 2,
+                    Items =
+                    [
+                        new CustomerLoyaltyDirectoryItemDto
+                        {
+                            CustomerId = 12,
+                            CustomerCode = "CUST-0012",
+                            CurrentTierCode = "Gold",
+                            CurrentTierName = "Gold",
+                            EligibilityStatus = "Eligible",
+                        }
+                    ],
+                });
+            }
+
+            return JsonResponse(new { message = "Not found" }, HttpStatusCode.NotFound);
+        });
+
+        using var client = new CrmApiClient(new ApiConnectionSettings(), CreateSession("Agent"), handler);
+        var page = await client.GetLoyaltyCustomersAsync(page: 2, pageSize: 50);
+
+        Assert.Single(page.Items);
+        Assert.Equal("Gold", page.Items[0].CurrentTierCode);
+        Assert.Contains("page=2", handler.Requests[0].PathAndQuery);
+        Assert.Contains("pageSize=50", handler.Requests[0].PathAndQuery);
     }
 }
 

@@ -541,11 +541,11 @@ public sealed class SidebarControl : UserControl
         base.OnPaint(e);
         GraphicsQuality.Apply(g);
 
-        // Brand emblem & copy
-        int markSize = this.Px(_collapsed ? 30 : 32);
+        // Official geometric Gold A logo & brand copy
+        int markSize = this.Px(_collapsed ? 30 : 34);
         int markLeft = _collapsed ? (Width - markSize) / 2 : this.Px(16);
-        int markTop = _collapsed ? this.Px(14) : this.Px(21);
-        BrandMark.Draw(g, this, new RectangleF(markLeft, markTop, markSize, markSize), Theme.BrandBlue, Theme.White);
+        int markTop = _collapsed ? this.Px(14) : this.Px(20);
+        BrandLogo.Draw(g, new RectangleF(markLeft, markTop, markSize, markSize));
 
         if (!_collapsed)
         {

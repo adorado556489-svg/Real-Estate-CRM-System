@@ -188,6 +188,7 @@ public sealed class SuperAdminMainForm : Form
             DoubleBuffered = true;
             AutoScaleDimensions = new SizeF(96F, 96F);
             AutoScaleMode = AutoScaleMode.Dpi;
+            BrandLogo.ApplyWindowIcon(this);
             BackColor = Theme.Canvas;
             ClientSize = new Size(1260, 780);
             MinimumSize = new Size(980, 620);
@@ -205,6 +206,10 @@ public sealed class SuperAdminMainForm : Form
             };
             _topBar.Paint += (_, e) =>
             {
+                int padX = this.Px(24);
+                int logoSize = this.Px(28);
+                BrandLogo.Draw(e.Graphics, new RectangleF(padX, (_topBar.Height - logoSize) / 2f, logoSize, logoSize));
+
                 using var pen = new Pen(Theme.Divider);
                 e.Graphics.DrawLine(pen, 0, _topBar.Height - 1, _topBar.Width, _topBar.Height - 1);
             };
@@ -941,9 +946,11 @@ public sealed class SuperAdminMainForm : Form
         int badgeH = this.Px(44);
         int gap = this.Px(14);
 
+        int logoSize = this.Px(28);
+        int titleLeft = padX + logoSize + this.Px(12);
         _btnSignOut.Bounds = new Rectangle(_topBar.Width - padX - signOutW, centerY - signOutH / 2, signOutW, signOutH);
         _profileBadge.Bounds = new Rectangle(_btnSignOut.Left - gap - badgeW, centerY - badgeH / 2, badgeW, badgeH);
-        _lblBrandTitle.Bounds = new Rectangle(padX, 0, Math.Max(this.Px(140), _profileBadge.Left - padX - gap), _topBar.Height);
+        _lblBrandTitle.Bounds = new Rectangle(titleLeft, 0, Math.Max(this.Px(140), _profileBadge.Left - titleLeft - gap), _topBar.Height);
     }
 
     private void LayoutTitleStrip()

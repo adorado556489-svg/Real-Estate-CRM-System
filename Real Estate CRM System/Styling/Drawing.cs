@@ -152,12 +152,12 @@ internal static class Surface
         {
             var shadowBounds = new RectangleF(0.5f, 1.5f, card.Width - 1.5f, card.Height - 2.5f);
             using var shadowPath = Shapes.RoundedRect(shadowBounds, radius);
-            using var shadowPen = new Pen(Color.FromArgb(16, 15, 23, 42), 1f);
+            using var shadowPen = new Pen(Color.FromArgb(18, 23, 23, 23), 1f);
             g.DrawPath(shadowPen, shadowPath);
         }
 
         using var path = Shapes.RoundedRect(cardBounds, radius);
-        using (var fill = new SolidBrush(Theme.White))
+        using (var fill = new SolidBrush(Theme.PureWhite))
         {
             g.FillPath(fill, path);
         }
@@ -166,7 +166,7 @@ internal static class Surface
         {
             var state = g.Save();
             g.SetClip(path, CombineMode.Intersect);
-            using var accentBrush = new SolidBrush(accentColor ?? Theme.BrandBlue);
+            using var accentBrush = new SolidBrush(accentColor ?? Theme.RoyalGold);
             g.FillRectangle(accentBrush, 0f, 0f, card.Width, card.PxF(3f));
             g.Restore(state);
         }
@@ -191,47 +191,19 @@ internal static class Surface
     }
 }
 
-/// <summary>Login-matched architectural brand mark inside a rounded square badge.</summary>
+/// <summary>Official geometric Gold A logo renderer.</summary>
 internal static class BrandMark
 {
     public static void Draw(Graphics g, Control owner, RectangleF emblemRect, Color badgeFill, Color strokeColor)
     {
         _ = owner;
-        if (emblemRect.Width <= 2f || emblemRect.Height <= 2f)
-        {
-            return;
-        }
-
-        float scale = emblemRect.Width / 36f;
-        Shapes.FillRounded(g, emblemRect, 8f * scale, badgeFill);
-
-        float cx = emblemRect.X + emblemRect.Width / 2f;
-        float topY = emblemRect.Y + 8f * scale;
-        float eaveY = emblemRect.Y + 16.5f * scale;
-        float baseY = emblemRect.Bottom - 8f * scale;
-        float halfRoofW = 9.5f * scale;
-        float halfWallW = 6.5f * scale;
-
-        using var markPen = new Pen(strokeColor, Math.Max(1f, 1.8f * scale))
-        {
-            LineJoin = LineJoin.Round,
-            StartCap = LineCap.Round,
-            EndCap = LineCap.Round,
-        };
-
-        g.DrawLines(markPen,
-        [
-            new PointF(cx - halfRoofW, eaveY),
-            new PointF(cx, topY),
-            new PointF(cx + halfRoofW, eaveY),
-        ]);
-        g.DrawLines(markPen,
-        [
-            new PointF(cx - halfWallW, eaveY - 1f * scale),
-            new PointF(cx - halfWallW, baseY),
-            new PointF(cx + halfWallW, baseY),
-            new PointF(cx + halfWallW, eaveY - 1f * scale),
-        ]);
+        _ = strokeColor;
+        BrandLogo.Draw(
+            g,
+            emblemRect,
+            drawPlate: badgeFill.A > 0,
+            plateColor: badgeFill,
+            plateRadius: 8f * Math.Max(0.5f, emblemRect.Width / 36f));
     }
 }
 
@@ -273,6 +245,11 @@ internal static class Badge
 {
     public static int MeasureWidth(Control owner, string? label)
     {
+        if (LoyaltyTierEmblem.TryParseTier(label, out var tier))
+        {
+            return LoyaltyTierEmblem.MeasureSize(owner, tier, LoyaltyEmblemSize.Compact).Width;
+        }
+
         string text = string.IsNullOrWhiteSpace(label) ? "—" : label;
         var font = Theme.GetFont(ThemeFont.SmallSemibold, owner);
         var textSize = TextDraw.Measure(text, font);
@@ -281,6 +258,11 @@ internal static class Badge
 
     public static Rectangle Draw(Graphics g, Control owner, string label, int x, int centerY, bool alignRight, int maxWidth = int.MaxValue)
     {
+        if (LoyaltyTierEmblem.TryParseTier(label, out var tier))
+        {
+            return LoyaltyTierEmblem.Draw(g, owner, tier, x, centerY, LoyaltyEmblemSize.Compact, alignRight, maxWidth);
+        }
+
         var colors = Theme.GetBadgeColors(label);
         var font = Theme.GetFont(ThemeFont.SmallSemibold, owner);
         var textSize = TextDraw.Measure(g, label, font);
@@ -301,7 +283,15 @@ internal static class Badge
 
         var previous = g.SmoothingMode;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Shapes.FillRounded(g, bounds, owner.PxF(Theme.Radius.Small), colors.Back);
+        var pillBounds = new RectangleF(bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1f, bounds.Height - 1f);
+        float radius = owner.PxF(Theme.Radius.Small);
+        Shapes.FillRounded(g, pillBounds, radius, colors.Back);
+        if (colors.Border.HasValue)
+        {
+            using var path = Shapes.RoundedRect(pillBounds, radius);
+            using var borderPen = new Pen(colors.Border.Value, 1f);
+            g.DrawPath(borderPen, path);
+        }
         using (var dotBrush = new SolidBrush(colors.Fore))
         {
             g.FillEllipse(dotBrush, bounds.X + padLeft, centerY - dot / 2f, dot, dot);

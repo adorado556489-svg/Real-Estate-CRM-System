@@ -17,6 +17,7 @@ internal interface ILoyaltyApiGateway
     Task<List<LoyaltyTierConfigDto>> GetLoyaltyTiersAsync(CancellationToken cancellationToken);
     Task<UpdateLoyaltyTierConfigResponseDto> UpdateLoyaltyTierAsync(string tierCode, UpdateLoyaltyTierConfigRequestDto request, CancellationToken cancellationToken);
     Task<CustomerLoyaltySummaryResponseDto> GetLoyaltySummaryAsync(CancellationToken cancellationToken);
+    Task<PaginatedCustomerLoyaltyResponseDto> GetLoyaltyCustomersAsync(int page, int pageSize, CancellationToken cancellationToken);
     Task<CustomerLoyaltyDetailResponseDto> GetCustomerLoyaltyDetailAsync(int customerId, CancellationToken cancellationToken);
     Task<LoyaltyRecalculationResponseDto> RecalculateAllLoyaltyAsync(CancellationToken cancellationToken);
     Task<CustomerLoyaltyDetailResponseDto> RecalculateCustomerLoyaltyAsync(int customerId, CancellationToken cancellationToken);
@@ -66,6 +67,9 @@ internal sealed class CrmApiClientLoyaltyGateway : ILoyaltyApiGateway
 
     public Task<CustomerLoyaltySummaryResponseDto> GetLoyaltySummaryAsync(CancellationToken cancellationToken) =>
         _api.GetLoyaltySummaryAsync(cancellationToken);
+
+    public Task<PaginatedCustomerLoyaltyResponseDto> GetLoyaltyCustomersAsync(int page, int pageSize, CancellationToken cancellationToken) =>
+        _api.GetLoyaltyCustomersAsync(page, pageSize, cancellationToken);
 
     public Task<CustomerLoyaltyDetailResponseDto> GetCustomerLoyaltyDetailAsync(int customerId, CancellationToken cancellationToken) =>
         _api.GetCustomerLoyaltyDetailAsync(customerId, cancellationToken);
@@ -179,6 +183,30 @@ public sealed class LoyaltyController
     {
         EnsureTenantAccess();
         return _gateway.GetLoyaltySummaryAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyDictionary<int, CustomerLoyaltyDirectoryItemDto>> GetCustomerLoyaltyLookupAsync(
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantAccess();
+        var lookup = new Dictionary<int, CustomerLoyaltyDirectoryItemDto>();
+        const int maxPages = 5;
+        int page = 1;
+        int totalPages = 1;
+
+        while (page <= totalPages && page <= maxPages)
+        {
+            var response = await _gateway.GetLoyaltyCustomersAsync(page, 100, cancellationToken);
+            foreach (var item in response.Items)
+            {
+                lookup[item.CustomerId] = item;
+            }
+
+            totalPages = Math.Max(1, response.TotalPages);
+            page++;
+        }
+
+        return lookup;
     }
 
     public Task<UpdateLoyaltyTierConfigResponseDto> UpdateTierAsync(

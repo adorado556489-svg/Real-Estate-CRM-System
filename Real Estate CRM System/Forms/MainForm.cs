@@ -39,6 +39,7 @@ public partial class MainForm : Form
         }
 
         InitializeComponent();
+        BrandLogo.ApplyWindowIcon(this);
         BackColor = Theme.Canvas;
         contentHost.BackColor = Theme.Canvas;
 

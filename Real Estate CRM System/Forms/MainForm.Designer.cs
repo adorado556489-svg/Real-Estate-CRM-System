@@ -51,7 +51,7 @@ partial class MainForm
         //
         // contentHost
         //
-        contentHost.BackColor = Color.FromArgb(241, 245, 249);
+        contentHost.BackColor = Color.FromArgb(242, 239, 231);
         contentHost.Dock = DockStyle.Fill;
         contentHost.Location = new Point(268, 64);
         contentHost.Name = "contentHost";
@@ -62,7 +62,7 @@ partial class MainForm
         //
         AutoScaleDimensions = new SizeF(96F, 96F);
         AutoScaleMode = AutoScaleMode.Dpi;
-        BackColor = Color.FromArgb(241, 245, 249);
+        BackColor = Color.FromArgb(242, 239, 231);
         ClientSize = new Size(1280, 800);
         Controls.Add(contentHost);
         Controls.Add(header);

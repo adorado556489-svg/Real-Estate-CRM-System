@@ -130,9 +130,9 @@ public sealed class SecondaryButton : InteractiveControl
 
         if (_selected && _solidSelected)
         {
-            fill = !Enabled ? Theme.BrandBlue : _isPressed ? Theme.BrandBluePressed : IsHovered ? Theme.BrandBlueHover : Theme.BrandBlue;
-            border = !Enabled ? Theme.BrandBlue : _isPressed ? Theme.BrandBluePressed : IsHovered ? Theme.BrandBlueHover : Theme.BrandBlue;
-            fore = Theme.White;
+            fill = !Enabled ? Theme.DisabledBlueFill : _isPressed ? Theme.BrandBluePressed : IsHovered ? Theme.BrandBlueHover : Theme.RoyalGold;
+            border = !Enabled ? Theme.Border : _isPressed ? Theme.BrandBluePressed : IsHovered ? Theme.BrandBlueHover : Theme.RoyalGold;
+            fore = Enabled ? Theme.PrimaryButtonText : Theme.PrimaryButtonDisabledText;
         }
         else if (!Enabled)
         {
@@ -143,20 +143,20 @@ public sealed class SecondaryButton : InteractiveControl
         else if (_selected)
         {
             fill = Theme.SkyTint;
-            border = Theme.BrandBlue;
-            fore = Theme.BrandBlue;
+            border = Theme.RoyalGold;
+            fore = Theme.AccentStrong;
         }
         else if (_danger)
         {
-            fill = _isPressed ? Theme.ErrorPressed : IsHovered ? Theme.ErrorFill : Theme.White;
+            fill = _isPressed ? Theme.ErrorPressed : IsHovered ? Theme.ErrorFill : Theme.PureWhite;
             border = (_isPressed || IsHovered) ? Theme.ErrorAccent : Theme.ErrorBorder;
             fore = Theme.ErrorText;
         }
         else
         {
-            fill = _isPressed ? Theme.AccentSelection : IsHovered ? Theme.SkyTint : Theme.White;
-            border = _isPressed ? Theme.BrandBlue : IsHovered ? Theme.FocusBlue : Theme.Border;
-            fore = _isPressed ? Theme.BrandBluePressed : IsHovered ? Theme.BrandBlue : Theme.TextPrimary;
+            fill = _isPressed ? Theme.AccentSelection : IsHovered ? Theme.SkyTint : Theme.PureWhite;
+            border = _isPressed ? Theme.Bronze : IsHovered ? Theme.RoyalGold : Theme.Border;
+            fore = _isPressed ? Theme.Midnight : IsHovered ? Theme.AccentStrong : Theme.TextPrimary;
         }
 
         using (var path = Shapes.RoundedRect(bounds, radius))

@@ -90,7 +90,7 @@ public sealed class ProfileBadge : InteractiveControl
         int centerY = Height / 2;
         var avatar = new Rectangle(this.Px(4), centerY - avatarSize / 2, avatarSize, avatarSize);
         Avatar.Draw(g, avatar, Formatters.Initials(_displayName), Theme.GetFont(ThemeFont.SmallSemibold, this),
-            Theme.BrandNavy, Theme.White);
+            Theme.Midnight, Theme.Champagne);
 
         int textLeft = avatar.Right + this.Px(10);
         int chevronWidth = Enabled ? this.Px(24) : this.Px(8);

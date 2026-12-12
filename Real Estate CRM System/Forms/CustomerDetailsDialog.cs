@@ -142,6 +142,7 @@ public sealed partial class CustomerDetailsDialog : Form
         BackColor = Theme.Ivory;
         AutoScaleMode = AutoScaleMode.Dpi;
         DoubleBuffered = true;
+        BrandLogo.ApplyWindowIcon(this);
         ResponsiveDialogLayout.AttachResponsiveSizing(this, preferredLogicalWidth: 840, preferredLogicalHeight: 700, minLogicalWidth: 640, minLogicalHeight: 540);
 
         _headerCard = new BufferedPanel { BackColor = Theme.Ivory };

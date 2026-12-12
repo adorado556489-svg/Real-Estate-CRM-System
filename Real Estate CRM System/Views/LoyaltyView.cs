@@ -19,7 +19,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
     private static readonly GridColumnSpec[] BenefitColumns =
     [
         new("BenefitCode", 118, 96f),
-        new("Tier", 104, 86f),
+        new("Tier", 148, 108f),
         new("HigherTiers", 118, 98f),
         new("Title", 220, 175f),
         new("Category", 160, 128f),
@@ -47,7 +47,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
         new("Customer", 180, 145f),
         new("SourceType", 132, 106f),
         new("OfferTitle", 210, 168f),
-        new("TierSnapshot", 100, 84f),
+        new("TierSnapshot", 148, 108f),
         new("Status", 108, 88f),
         new("Recorded", 170, 138f),
         new("Fulfilled", 170, 138f),
@@ -56,7 +56,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] TierColumns =
     [
-        new("TierCode", 110, 90f),
+        new("TierCode", 150, 110f),
         new("TierName", 150, 120f),
         new("Rank", 72, 60f),
         new("MinPurchases", 155, 125f),
@@ -103,6 +103,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
     private readonly SecondaryButton _btnRetry;
 
     private readonly Label _lblTierSummaryBanner = new();
+    private readonly BufferedPanel _tierBreakdownPanel = new() { Visible = false, BackColor = Theme.White };
     private readonly DataGridView _grid = new();
     private readonly Label _lblEmptyState = new();
 
@@ -286,6 +287,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
             _lblTierSummaryBanner.ForeColor = Theme.TextPrimary;
             _lblTierSummaryBanner.Padding = new Padding(this.Px(12), this.Px(8), this.Px(12), this.Px(8));
             _lblTierSummaryBanner.TextAlign = ContentAlignment.MiddleLeft;
+            _tierBreakdownPanel.Paint += OnPaintTierBreakdownPanel;
 
             GridStyler.Apply(_grid, this);
             GridStyler.EnableScrollForwarding(_grid);
@@ -331,6 +333,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
                 _actionPanel,
                 _banner,
                 _lblTierSummaryBanner,
+                _tierBreakdownPanel,
                 _grid,
                 _lblEmptyState,
                 _paginationPanel,
@@ -439,6 +442,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
                 _chkToggleFilter.Checked = false;
                 _btnResetFilters.Visible = true;
                 _lblTierSummaryBanner.Visible = false;
+                _tierBreakdownPanel.Visible = false;
                 _paginationPanel.Visible = false;
 
                 _grid.Columns.AddRange(
@@ -497,6 +501,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
                 _chkToggleFilter.Checked = false;
                 _btnResetFilters.Visible = true;
                 _lblTierSummaryBanner.Visible = false;
+                _tierBreakdownPanel.Visible = false;
                 _paginationPanel.Visible = true;
 
                 _grid.Columns.AddRange(
@@ -536,6 +541,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
                 _chkToggleFilter.Visible = false;
                 _btnResetFilters.Visible = true;
                 _lblTierSummaryBanner.Visible = false;
+                _tierBreakdownPanel.Visible = false;
                 _paginationPanel.Visible = true;
 
                 _grid.Columns.AddRange(
@@ -560,6 +566,7 @@ public sealed class LoyaltyView : UserControl, IScrollHost
                 _chkToggleFilter.Visible = false;
                 _btnResetFilters.Visible = false;
                 _lblTierSummaryBanner.Visible = true;
+                _tierBreakdownPanel.Visible = _summary is { TierBreakdown.Count: > 0 };
                 _paginationPanel.Visible = false;
 
                 _grid.Columns.AddRange(
@@ -858,6 +865,9 @@ public sealed class LoyaltyView : UserControl, IScrollHost
                     $"Completed Purchases: {_summary.TotalCompletedPurchases}   •   " +
                     $"Verified Volume: {LoyaltyPresentationHelper.FormatCurrency(_summary.TotalVerifiedTransactionValue)}";
             }
+
+            _tierBreakdownPanel.Visible = _activeTab == 3 && _summary is { TierBreakdown.Count: > 0 };
+            _tierBreakdownPanel.Invalidate();
 
             _grid.Rows.Clear();
             foreach (var t in _tiers)
@@ -1181,9 +1191,85 @@ public sealed class LoyaltyView : UserControl, IScrollHost
     {
         if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
         string colName = _grid.Columns[e.ColumnIndex].Name;
-        if (colName is "Status" or "Tier" or "TierSnapshot" or "TierCode")
+        if (colName is "Tier" or "TierSnapshot" or "TierCode")
+        {
+            GridStyler.PaintLoyaltyTierCell(_grid, this, e, e.Value as string);
+        }
+        else if (colName == "Status")
         {
             GridStyler.PaintBadgeCell(_grid, this, e, e.Value as string);
+        }
+    }
+
+    private void OnPaintTierBreakdownPanel(object? sender, PaintEventArgs e)
+    {
+        var breakdown = _summary?.TierBreakdown;
+        if (breakdown is null || breakdown.Count == 0 || _tierBreakdownPanel.Width <= 0)
+        {
+            return;
+        }
+
+        var g = e.Graphics;
+        GraphicsQuality.Apply(g);
+
+        int count = breakdown.Count;
+        int cols = _tierBreakdownPanel.Width >= this.Px(740) ? Math.Min(4, count) : Math.Min(2, count);
+        int gap = this.Px(10);
+        int tileH = this.Px(78);
+        int tileW = Math.Max(this.Px(150), (_tierBreakdownPanel.Width - gap * (cols - 1)) / cols);
+        var metricsFont = Theme.GetFont(ThemeFont.SmallSemibold, this);
+
+        for (int i = 0; i < count; i++)
+        {
+            int col = i % cols;
+            int row = i / cols;
+            var tile = new Rectangle(col * (tileW + gap), row * (tileH + gap), tileW, tileH);
+            float radius = this.PxF(Theme.Radius.Control);
+            var tileBounds = new RectangleF(tile.X + 0.5f, tile.Y + 0.5f, tile.Width - 1.5f, tile.Height - 1.5f);
+
+            using (var path = Shapes.RoundedRect(tileBounds, radius))
+            using (var fillBrush = new SolidBrush(Theme.SurfaceSubtle))
+            using (var borderPen = new Pen(Theme.Border, 1f))
+            {
+                g.FillPath(fillBrush, path);
+                g.DrawPath(borderPen, path);
+            }
+
+            var item = breakdown[i];
+            int inset = this.Px(12);
+            int emblemCenterY = tile.Top + this.Px(26);
+            if (LoyaltyTierEmblem.TryParseTier(item.TierCode, out var tier))
+            {
+                LoyaltyTierEmblem.Draw(
+                    g,
+                    _tierBreakdownPanel,
+                    tier,
+                    tile.Left + inset,
+                    emblemCenterY,
+                    LoyaltyEmblemSize.Medium,
+                    alignRight: false,
+                    maxWidth: Math.Max(this.Px(40), tile.Width - inset * 2));
+            }
+            else
+            {
+                Badge.Draw(
+                    g,
+                    _tierBreakdownPanel,
+                    item.TierName,
+                    tile.Left + inset,
+                    emblemCenterY,
+                    alignRight: false,
+                    maxWidth: Math.Max(this.Px(40), tile.Width - inset * 2));
+            }
+
+            string buyersText = $"{item.CustomerCount} {(item.CustomerCount == 1 ? "buyer" : "buyers")}";
+            string volumeText = LoyaltyPresentationHelper.FormatCurrency(item.TotalVerifiedTransactionValue);
+            TextDraw.Draw(
+                g,
+                $"{buyersText}  •  {volumeText}",
+                metricsFont,
+                new Rectangle(tile.Left + inset, tile.Top + this.Px(49), Math.Max(this.Px(40), tile.Width - inset * 2), this.Px(20)),
+                item.IsActive ? Theme.TextPrimary : Theme.TextMuted);
         }
     }
 
@@ -1468,6 +1554,19 @@ public sealed class LoyaltyView : UserControl, IScrollHost
                 int sumH = LeadDialogHelper.MeasureHeight(this, _lblTierSummaryBanner.Text, _lblTierSummaryBanner.Font, area.Width - this.Px(24), this.Px(40));
                 _lblTierSummaryBanner.Bounds = new Rectangle(area.Left, nextY, area.Width, sumH);
                 nextY = _lblTierSummaryBanner.Bottom + sectionGap;
+            }
+
+            if (_tierBreakdownPanel.Visible && _summary is { TierBreakdown.Count: > 0 } tierSummary)
+            {
+                int count = tierSummary.TierBreakdown.Count;
+                int cols = area.Width >= this.Px(740) ? Math.Min(4, count) : Math.Min(2, count);
+                int rows = (int)Math.Ceiling(count / (double)cols);
+                int tileH = this.Px(78);
+                int tileGap = this.Px(10);
+                int breakdownH = rows * tileH + Math.Max(0, rows - 1) * tileGap;
+                _tierBreakdownPanel.Bounds = new Rectangle(area.Left, nextY, area.Width, breakdownH);
+                _tierBreakdownPanel.Invalidate();
+                nextY = _tierBreakdownPanel.Bottom + sectionGap;
             }
 
             int paginationH = _paginationPanel.Visible ? this.Px(GridStyler.PaginationHeight) : 0;

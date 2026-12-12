@@ -341,6 +341,12 @@ internal static class GridStyler
             return;
         }
 
+        if (LoyaltyTierEmblem.TryParseTier(label, out _))
+        {
+            PaintLoyaltyTierCell(grid, owner, e, label);
+            return;
+        }
+
         e.Paint(
             e.CellBounds,
             DataGridViewPaintParts.Background |
@@ -363,6 +369,56 @@ internal static class GridStyler
             e.CellBounds.Y + e.CellBounds.Height / 2,
             alignRight: false,
             maxWidth: maxWidth);
+
+        e.Graphics.Restore(state);
+        e.Handled = true;
+    }
+
+    public static void PaintLoyaltyTierCell(DataGridView grid, Control owner, DataGridViewCellPaintingEventArgs e, string? tierLabel)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex < 0 || e.Graphics is null)
+        {
+            return;
+        }
+
+        e.Paint(
+            e.CellBounds,
+            DataGridViewPaintParts.Background |
+            DataGridViewPaintParts.SelectionBackground |
+            DataGridViewPaintParts.Border);
+
+        var state = e.Graphics.Save();
+        e.Graphics.SetClip(e.CellBounds, CombineMode.Intersect);
+        GraphicsQuality.Apply(e.Graphics);
+
+        int padX = owner.Px(8);
+        int maxWidth = Math.Max(owner.Px(32), e.CellBounds.Width - padX * 2);
+        int centerY = e.CellBounds.Y + e.CellBounds.Height / 2;
+
+        if (LoyaltyTierEmblem.TryParseTier(tierLabel, out var tier))
+        {
+            LoyaltyTierEmblem.Draw(
+                e.Graphics,
+                owner,
+                tier,
+                e.CellBounds.X + padX,
+                centerY,
+                LoyaltyEmblemSize.Compact,
+                alignRight: false,
+                maxWidth: maxWidth);
+        }
+        else
+        {
+            string fallback = string.IsNullOrWhiteSpace(tierLabel) ? "—" : tierLabel;
+            Badge.Draw(
+                e.Graphics,
+                owner,
+                fallback,
+                e.CellBounds.X + padX,
+                centerY,
+                alignRight: false,
+                maxWidth: maxWidth);
+        }
 
         e.Graphics.Restore(state);
         e.Handled = true;

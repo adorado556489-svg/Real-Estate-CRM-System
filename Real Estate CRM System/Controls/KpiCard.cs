@@ -150,9 +150,9 @@ public sealed class KpiCard : InteractiveControl
         var chip = new Rectangle(Width - inset - chipSize, this.Px(14), chipSize, chipSize);
         if (_glyph.Length > 0)
         {
-            Shapes.FillRounded(g, chip, this.PxF(Theme.Radius.Control), activeHover ? Theme.BrandBlue : Theme.SkyTint);
+            Shapes.FillRounded(g, chip, this.PxF(Theme.Radius.Control), activeHover ? Theme.RoyalGold : Theme.SkyTint);
             TextDraw.Draw(g, _glyph, Theme.GetFont(ThemeFont.Icon, this), chip,
-                activeHover ? Theme.White : Theme.BrandBlue, TextDraw.CenterMiddle);
+                activeHover ? Theme.PrimaryButtonText : Theme.AccentStrong, TextDraw.CenterMiddle);
         }
 
         int titleWidth = _glyph.Length > 0
@@ -194,7 +194,7 @@ public sealed class KpiCard : InteractiveControl
         {
             DeltaDirection.Up => Theme.PositiveDelta,
             DeltaDirection.Down => Theme.NegativeDelta,
-            _ => Theme.BrandBlue,
+            _ => Theme.AccentStrong,
         };
 
         if (_deltaDirection != DeltaDirection.Neutral)

@@ -1814,6 +1814,23 @@ public sealed class CrmApiClient : IDisposable
             cancellationToken);
     }
 
+    public Task<PaginatedCustomerLoyaltyResponseDto> GetLoyaltyCustomersAsync(
+        int page = 1,
+        int pageSize = 100,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureTenantUserSession();
+        string path = AppendQueryParameters(
+            AuthenticatedTenantRoute("loyalty/customers"),
+            ("page", Math.Max(1, page).ToString(CultureInfo.InvariantCulture)),
+            ("pageSize", Math.Clamp(pageSize, 1, 100).ToString(CultureInfo.InvariantCulture)));
+        return SendAsync<PaginatedCustomerLoyaltyResponseDto>(
+            HttpMethod.Get,
+            path,
+            body: null,
+            cancellationToken);
+    }
+
     public Task<CustomerLoyaltyDetailResponseDto> GetCustomerLoyaltyDetailAsync(
         int customerId,
         CancellationToken cancellationToken = default)

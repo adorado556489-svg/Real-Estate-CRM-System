@@ -10,7 +10,7 @@ public sealed partial class CustomerDetailsDialog
     private static readonly GridColumnSpec[] EligibleBenefitColumnSpecs =
     [
         new("BenefitCode", 108, 88f),
-        new("Tier", 94, 78f),
+        new("Tier", 146, 106f),
         new("Title", 185, 148f),
         new("Category", 136, 110f),
         new("Remaining", 104, 86f),
@@ -34,7 +34,7 @@ public sealed partial class CustomerDetailsDialog
         new("RedemptionCode", 122, 98f),
         new("SourceType", 120, 96f),
         new("OfferTitle", 185, 148f),
-        new("TierSnapshot", 96, 80f),
+        new("TierSnapshot", 146, 106f),
         new("Status", 104, 84f),
         new("Recorded", 160, 130f),
         new("Notes", 180, 145f),
@@ -43,8 +43,8 @@ public sealed partial class CustomerDetailsDialog
     private static readonly GridColumnSpec[] LoyaltyHistoryColumnSpecs =
     [
         new("ChangedAt", 156, 128f),
-        new("FromTier", 96, 80f),
-        new("ToTier", 96, 80f),
+        new("FromTier", 146, 106f),
+        new("ToTier", 146, 106f),
         new("Purchases", 90, 74f),
         new("VerifiedValue", 142, 114f),
         new("Trigger", 142, 114f),
@@ -99,6 +99,7 @@ public sealed partial class CustomerDetailsDialog
             Subtitle = "Backend-evaluated customer tier, cumulative qualifying purchases, and next-tier progress.",
             ContentInset = Theme.Metrics.CardInset,
         };
+        _loyaltySummaryCard.Paint += OnPaintLoyaltySummaryCard;
         _lblLoyaltyNotice = new Label
         {
             AutoSize = false,
@@ -222,7 +223,7 @@ public sealed partial class CustomerDetailsDialog
             Subtitle = "Append-only record of tier evaluations and changes.",
             ContentInset = Theme.Metrics.CardInset,
         };
-        _loyaltyHistoryGrid = CreateLoyaltyGrid(null);
+        _loyaltyHistoryGrid = CreateLoyaltyGrid(OnLoyaltyHistoryCellPainting);
         _loyaltyHistoryGrid.Columns.AddRange(
             new DataGridViewTextBoxColumn { Name = "ChangedAt", HeaderText = "Changed At", SortMode = DataGridViewColumnSortMode.NotSortable },
             new DataGridViewTextBoxColumn { Name = "FromTier", HeaderText = "From Tier", SortMode = DataGridViewColumnSortMode.NotSortable },
@@ -245,6 +246,42 @@ public sealed partial class CustomerDetailsDialog
             _loyaltyHistoryCard,
         ]);
         Controls.Add(_loyaltyHost);
+    }
+
+    private void OnPaintLoyaltySummaryCard(object? sender, PaintEventArgs e)
+    {
+        var detail = _loyaltyBundle?.Detail;
+        if (detail is null || _loyaltySummaryCard.Width <= 0)
+        {
+            return;
+        }
+
+        int rightEdge = _loyaltySummaryCard.Width - this.Px(Theme.Metrics.CardInset);
+        if (!string.Equals(detail.EligibilityStatus, LoyaltyEligibilityStatuses.NotApplicable, StringComparison.OrdinalIgnoreCase) &&
+            LoyaltyTierEmblem.TryParseTier(detail.CurrentTierCode, out var tier))
+        {
+            LoyaltyTierEmblem.Draw(
+                e.Graphics,
+                _loyaltySummaryCard,
+                tier,
+                rightEdge,
+                this.Px(34),
+                LoyaltyEmblemSize.Prominent,
+                alignRight: true);
+            return;
+        }
+
+        string tierBadge = string.Equals(detail.EligibilityStatus, LoyaltyEligibilityStatuses.NotApplicable, StringComparison.OrdinalIgnoreCase)
+            ? "N/A (Seller)"
+            : LoyaltyPresentationHelper.FormatLabel(detail.CurrentTierCode);
+
+        Badge.Draw(
+            e.Graphics,
+            _loyaltySummaryCard,
+            tierBadge,
+            rightEdge,
+            this.Px(28),
+            alignRight: true);
     }
 
     private void AddLoyaltyRow(CardPanel card, List<(Label KeyLabel, Label ValueLabel)> bucket, string key, string caption) =>
@@ -285,7 +322,11 @@ public sealed partial class CustomerDetailsDialog
     {
         if (e.RowIndex < 0 || e.ColumnIndex < 0 || sender is not DataGridView grid) return;
         string colName = grid.Columns[e.ColumnIndex].Name;
-        if (colName is "Eligibility" or "Tier")
+        if (colName == "Tier")
+        {
+            GridStyler.PaintLoyaltyTierCell(grid, this, e, e.Value as string);
+        }
+        else if (colName == "Eligibility")
         {
             GridStyler.PaintBadgeCell(grid, this, e, e.Value as string);
         }
@@ -295,9 +336,23 @@ public sealed partial class CustomerDetailsDialog
     {
         if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
         string colName = _redemptionsGrid.Columns[e.ColumnIndex].Name;
-        if (colName is "Status" or "TierSnapshot")
+        if (colName == "TierSnapshot")
+        {
+            GridStyler.PaintLoyaltyTierCell(_redemptionsGrid, this, e, e.Value as string);
+        }
+        else if (colName == "Status")
         {
             GridStyler.PaintBadgeCell(_redemptionsGrid, this, e, e.Value as string);
+        }
+    }
+
+    private void OnLoyaltyHistoryCellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+        string colName = _loyaltyHistoryGrid.Columns[e.ColumnIndex].Name;
+        if (colName is "FromTier" or "ToTier")
+        {
+            GridStyler.PaintLoyaltyTierCell(_loyaltyHistoryGrid, this, e, e.Value as string);
         }
     }
 
@@ -501,6 +556,7 @@ public sealed partial class CustomerDetailsDialog
         if (_lblLoyaltyHistoryEmpty.Visible) _lblLoyaltyHistoryEmpty.BringToFront();
 
         UpdateLoyaltyActionButtons();
+        _loyaltySummaryCard.Invalidate();
     }
 
     private void UpdateLoyaltyActionButtons()

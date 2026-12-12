@@ -102,7 +102,9 @@ public sealed class HeaderControl : UserControl
         _notifications.Size = new Size(this.Px(40), this.Px(40));
         _notifications.Location = new Point(right - _notifications.Width, centerY - _notifications.Height / 2);
 
-        int searchLeft = this.Px(Theme.Spacing.Page);
+        int logoSize = this.Px(26);
+        int logoLeft = this.Px(Theme.Spacing.Page);
+        int searchLeft = logoLeft + logoSize + this.Px(12);
         int maxSearchWidth = _notifications.Left - this.Px(24) - searchLeft;
         int searchWidth = Math.Min(Math.Clamp((int)(Width * 0.42f), this.Px(240), this.Px(440)), Math.Max(0, maxSearchWidth));
         _search.Bounds = new Rectangle(searchLeft, centerY - this.Px(20), searchWidth, this.Px(40));
@@ -114,6 +116,10 @@ public sealed class HeaderControl : UserControl
     {
         base.OnPaint(e);
         var g = e.Graphics;
+        int logoSize = this.Px(26);
+        int logoLeft = this.Px(Theme.Spacing.Page);
+        BrandLogo.Draw(g, new RectangleF(logoLeft, (Height - logoSize) / 2f, logoSize, logoSize));
+
         using var pen = new Pen(Theme.Divider);
         int centerY = Height / 2;
 

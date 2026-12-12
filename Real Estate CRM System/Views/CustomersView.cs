@@ -61,15 +61,19 @@ public sealed class CustomersView : UserControl, IScrollHost
 
     private static readonly GridColumnSpec[] ColumnSpecs =
     [
-        new("CustomerCode", 124, 94f),
-        new("CustomerType", 96, 76f),
-        new("FullName", 168, 140f),
-        new("Contact", 190, 168f),
-        new("LeadCode", 122, 94f),
-        new("Status", 112, 86f),
-        new("AssignedAgent", 136, 108f),
-        new("ConvertedAt", 132, 92f),
+        new("CustomerCode", 124, 90f),
+        new("CustomerType", 96, 72f),
+        new("LoyaltyTier", 150, 110f),
+        new("FullName", 168, 134f),
+        new("Contact", 190, 158f),
+        new("LeadCode", 122, 90f),
+        new("Status", 112, 82f),
+        new("AssignedAgent", 136, 104f),
+        new("ConvertedAt", 132, 90f),
     ];
+
+    private IReadOnlyDictionary<int, CustomerLoyaltyDirectoryItemDto> _loyaltyLookup =
+        new Dictionary<int, CustomerLoyaltyDirectoryItemDto>();
 
     private bool _isLoading;
     private bool _isBindingGrid;
@@ -423,6 +427,7 @@ public sealed class CustomersView : UserControl, IScrollHost
     {
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "CustomerCode", HeaderText = "Customer Code" });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "CustomerType", HeaderText = "Type" });
+        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "LoyaltyTier", HeaderText = "Loyalty Tier" });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "FullName", HeaderText = "Customer Name" });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Contact", HeaderText = "Email / Phone" });
         _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "LeadCode", HeaderText = "Lead Code" });
@@ -440,6 +445,12 @@ public sealed class CustomersView : UserControl, IScrollHost
         }
 
         string colName = _grid.Columns[e.ColumnIndex].Name;
+        if (colName == "LoyaltyTier")
+        {
+            GridStyler.PaintLoyaltyTierCell(_grid, this, e, e.Value as string);
+            return;
+        }
+
         if (colName != "CustomerType" && colName != "Status")
         {
             return;
@@ -879,6 +890,7 @@ public sealed class CustomersView : UserControl, IScrollHost
             string? agentFilter = IsAdmin ? (_cmbAgentFilter?.SelectedItem as CustomerAgentFilterOption)?.AgentUserId : null;
             string? search = string.IsNullOrWhiteSpace(_txtSearch.Text) ? null : _txtSearch.Text.Trim();
 
+            var loyaltyTask = LoadLoyaltyLookupSafeAsync(cts.Token);
             var result = await _controller.LoadCustomersAsync(
                 new CustomerQuery
                 {
@@ -890,6 +902,7 @@ public sealed class CustomersView : UserControl, IScrollHost
                     PageSize = _controller.PageSize,
                 },
                 cts.Token);
+            await loyaltyTask;
 
             if (IsDisposed || cts.IsCancellationRequested || result.WasCanceled || result.SessionExpired || result.MissingActiveDatabase)
             {
@@ -936,10 +949,12 @@ public sealed class CustomersView : UserControl, IScrollHost
                 var customer = pageItems[i];
                 string contact = string.Join(" • ", new[] { customer.Email, customer.PhoneNumber }.Where(s => !string.IsNullOrWhiteSpace(s)));
                 string agentDisplay = _controller.ResolveAgentDisplay(customer.AssignedAgentUserId);
+                string tierLabel = ResolveCustomerTierBadgeLabel(customer);
 
                 int idx = _grid.Rows.Add(
                     customer.CustomerCode,
                     customer.CustomerType,
+                    tierLabel,
                     customer.FullName,
                     string.IsNullOrWhiteSpace(contact) ? "—" : contact,
                     string.IsNullOrWhiteSpace(customer.LeadCode) ? $"#{customer.LeadId}" : customer.LeadCode,
@@ -1076,7 +1091,7 @@ public sealed class CustomersView : UserControl, IScrollHost
         _lblActionHint.Text = state.ActionHint;
     }
 
-    private void ViewSelectedDetails()
+    private async void ViewSelectedDetails()
     {
         var selected = GetSelectedCustomer();
         if (selected is null || IsDisposed)
@@ -1102,8 +1117,49 @@ public sealed class CustomersView : UserControl, IScrollHost
             dialog.CurrentCustomer.CustomerId == selected.CustomerId &&
             _controller.TryUpdateCachedCustomer(dialog.CurrentCustomer))
         {
+            await LoadLoyaltyLookupSafeAsync(_viewCts.Token);
             BindGrid(selectCustomerId: selected.CustomerId);
         }
+    }
+
+    private async Task LoadLoyaltyLookupSafeAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            var loyalty = _controller.CreateLoyaltyController();
+            if (!loyalty.CanAccessTenantLoyalty)
+            {
+                return;
+            }
+
+            _loyaltyLookup = await loyalty.GetCustomerLoyaltyLookupAsync(cancellationToken);
+        }
+        catch
+        {
+            // Keep previously loaded lookup or safe fallback when loyalty directory is unavailable.
+        }
+    }
+
+    private string ResolveCustomerTierBadgeLabel(CustomerDto customer)
+    {
+        if (LeadTypes.IsSeller(customer.CustomerType))
+        {
+            return "N/A (Seller)";
+        }
+
+        if (_loyaltyLookup.TryGetValue(customer.CustomerId, out var entry))
+        {
+            if (string.Equals(entry.EligibilityStatus, LoyaltyEligibilityStatuses.NotApplicable, StringComparison.OrdinalIgnoreCase))
+            {
+                return "N/A (Seller)";
+            }
+
+            return !string.IsNullOrWhiteSpace(entry.CurrentTierCode)
+                ? entry.CurrentTierCode
+                : LoyaltyTierCodes.Standard;
+        }
+
+        return "—";
     }
 
     private void NavigateToSelectedLead()

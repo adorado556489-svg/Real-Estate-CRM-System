@@ -214,6 +214,37 @@ public sealed class CustomerLoyaltySummaryResponseDto
     public IReadOnlyList<LoyaltyTierCountDto> TierBreakdown { get; set; } = Array.Empty<LoyaltyTierCountDto>();
 }
 
+public sealed class CustomerLoyaltyDirectoryItemDto
+{
+    public int CustomerId { get; set; }
+    public string CustomerCode { get; set; } = string.Empty;
+    public int LeadId { get; set; }
+    public string FullName { get; set; } = string.Empty;
+    public string CustomerType { get; set; } = string.Empty;
+    public string CustomerStatus { get; set; } = string.Empty;
+    public bool LeadIsActive { get; set; }
+    public string AssignedAgentUserId { get; set; } = string.Empty;
+    public string? AssignedAgentFullName { get; set; }
+    public string CurrentTierCode { get; set; } = string.Empty;
+    public string CurrentTierName { get; set; } = string.Empty;
+    public string EligibilityStatus { get; set; } = string.Empty;
+    public bool CanRedeemBenefits { get; set; }
+    public int CompletedPurchasesCount { get; set; }
+    public decimal VerifiedTransactionValue { get; set; }
+    public DateTime? QualifiedAt { get; set; }
+    public DateTime? LastEvaluatedAt { get; set; }
+    public bool HasProfile { get; set; }
+}
+
+public sealed class PaginatedCustomerLoyaltyResponseDto
+{
+    public IReadOnlyList<CustomerLoyaltyDirectoryItemDto> Items { get; set; } = Array.Empty<CustomerLoyaltyDirectoryItemDto>();
+    public int Page { get; set; }
+    public int PageSize { get; set; }
+    public int TotalCount { get; set; }
+    public int TotalPages { get; set; }
+}
+
 public sealed class NextTierProgressDto
 {
     public string TierCode { get; set; } = string.Empty;

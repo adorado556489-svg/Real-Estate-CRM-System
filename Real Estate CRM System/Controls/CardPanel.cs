@@ -165,6 +165,7 @@ public class CardPanel : Panel
 
         if (!HasHeader)
         {
+            base.OnPaint(e);
             return;
         }
 
@@ -184,6 +185,8 @@ public class CardPanel : Panel
             using var dividerPen = new Pen(Theme.Divider);
             g.DrawLine(dividerPen, inset, dividerY, Width - inset, dividerY);
         }
+
+        base.OnPaint(e);
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs e)

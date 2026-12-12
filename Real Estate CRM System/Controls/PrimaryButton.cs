@@ -3,7 +3,7 @@ using RealEstate.desktop.Styling;
 
 namespace RealEstate.desktop.Controls;
 
-/// <summary>Primary action button: corporate royal blue (#1D4ED8) fill, white semibold text, optional leading icon.</summary>
+/// <summary>Primary action button: Royal Gold (#D4A63B) fill, Midnight (#171717) semibold text, optional leading icon.</summary>
 public sealed class PrimaryButton : InteractiveControl
 {
     private string _glyph = string.Empty;
@@ -91,14 +91,15 @@ public sealed class PrimaryButton : InteractiveControl
                 ? Theme.BrandBluePressed
                 : IsHovered
                     ? Theme.BrandBlueHover
-                    : Theme.BrandBlue;
+                    : Theme.RoyalGold;
         Shapes.FillRounded(g, bounds, radius, fill);
 
         if (Enabled && IsFocusVisible)
         {
-            Surface.PaintFocusRing(g, this, ClientRectangle, radius, Theme.White);
+            Surface.PaintFocusRing(g, this, ClientRectangle, radius, Theme.FocusBlue);
         }
 
+        Color fore = Enabled ? Theme.PrimaryButtonText : Theme.PrimaryButtonDisabledText;
         var font = Theme.GetFont(ThemeFont.BodySemibold, this);
         var textSize = Text.Length > 0 ? TextDraw.Measure(g, Text, font) : Size.Empty;
         int iconWidth = _glyph.Length == 0 ? 0 : this.Px(16);
@@ -108,14 +109,14 @@ public sealed class PrimaryButton : InteractiveControl
         if (iconWidth > 0)
         {
             TextDraw.Draw(g, _glyph, Theme.GetFont(ThemeFont.IconSmall, this),
-                new Rectangle(left, 0, iconWidth, Height), Theme.White, TextDraw.CenterMiddle);
+                new Rectangle(left, 0, iconWidth, Height), fore, TextDraw.CenterMiddle);
         }
 
         if (Text.Length > 0)
         {
             TextDraw.Draw(g, Text, font,
                 new Rectangle(left + iconWidth + gap, 0, Math.Max(0, Width - (left + iconWidth + gap) - this.Px(4)), Height),
-                Theme.White);
+                fore);
         }
     }
 }

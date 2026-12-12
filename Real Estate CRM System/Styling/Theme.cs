@@ -29,34 +29,44 @@ public enum ThemeFont
     IconLarge,
 }
 
-/// <summary>Background / foreground pair for a status badge.</summary>
-public readonly record struct BadgeColors(Color Back, Color Fore);
+/// <summary>Background, foreground, and optional border pair for a status or loyalty tier badge.</summary>
+public readonly record struct BadgeColors(Color Back, Color Fore, Color? Border = null);
 
 /// <summary>
-/// Single source of truth for the Corporate Navy, Slate &amp; Royal Blue design system
-/// matched to LoginForm: palette, status colours, typography, spacing and radii.
+/// Single source of truth for the official Gold, Midnight, Ivory &amp; Pure White design system:
+/// palette tokens, loyalty tier badges, status badges, typography, spacing, and radii.
 /// </summary>
 internal static class Theme
 {
     private static readonly HashSet<string> InstalledFamilies = LoadInstalledFamilies();
 
-    // ---------------------------------------------------------------- Login-Aligned Core Palette
-    public static readonly Color NavyTop = FromHex("#0B1528");
-    public static readonly Color NavyBottom = FromHex("#152A4A");
-    public static readonly Color BrandNavy = FromHex("#0F172A");
+    // ---------------------------------------------------------------- Official Brand Identity Colors
+    public static readonly Color RoyalGold = FromHex("#D4A63B");
+    public static readonly Color Champagne = FromHex("#F2E4AF");
+    public static readonly Color Bronze = FromHex("#9A6F17");
+    public static readonly Color Ivory = FromHex("#F2EFE7");
+    public static readonly Color PureWhite = FromHex("#FFFFFF");
+    public static readonly Color Midnight = FromHex("#171717");
 
-    public static readonly Color BrandBlue = FromHex("#1D4ED8");
-    public static readonly Color BrandBlueHover = FromHex("#1E40AF");
-    public static readonly Color BrandBluePressed = FromHex("#1E3A8A");
-    public static readonly Color FocusBlue = FromHex("#2563EB");
-    public static readonly Color DisabledBlueFill = FromHex("#93C5FD");
-    public static readonly Color SkyTint = FromHex("#EFF6FF");
-    public static readonly Color InfoBorder = FromHex("#BFDBFE");
+    // ---------------------------------------------------------------- Semantic Role Tokens & Legacy Aliases
+    public static readonly Color NavyTop = Midnight;
+    public static readonly Color NavyBottom = FromHex("#1F1D19");
+    public static readonly Color BrandNavy = Midnight;
 
-    public static readonly Color Canvas = FromHex("#F1F5F9");
-    public static readonly Color SurfaceSubtle = FromHex("#F8FAFC");
-    public static readonly Color BorderHover = FromHex("#94A3B8");
-    public static readonly Color TextMuted = FromHex("#64748B");
+    public static readonly Color BrandBlue = RoyalGold;
+    public static readonly Color BrandBlueHover = FromHex("#C4962C");
+    public static readonly Color BrandBluePressed = FromHex("#B08320");
+    public static readonly Color PrimaryButtonText = Midnight;
+    public static readonly Color PrimaryButtonDisabledText = FromHex("#7A6D4E");
+    public static readonly Color FocusBlue = Bronze;
+    public static readonly Color DisabledBlueFill = Champagne;
+    public static readonly Color SkyTint = FromHex("#FAF2D6");
+    public static readonly Color InfoBorder = FromHex("#E5CE85");
+
+    public static readonly Color Canvas = Ivory;
+    public static readonly Color SurfaceSubtle = FromHex("#FAF8F3");
+    public static readonly Color BorderHover = FromHex("#C5B68C");
+    public static readonly Color TextMuted = FromHex("#736D61");
 
     public static readonly Color ErrorFill = FromHex("#FEF2F2");
     public static readonly Color ErrorPressed = FromHex("#FEE2E2");
@@ -64,66 +74,81 @@ internal static class Theme
     public static readonly Color ErrorAccent = FromHex("#DC2626");
     public static readonly Color ErrorText = FromHex("#991B1B");
 
-    public static readonly Color SidebarDivider = FromHex("#1F3557");
-    public static readonly Color SidebarText = FromHex("#E2E8F0");
-    public static readonly Color SidebarTextMuted = FromHex("#94A3B8");
-    public static readonly Color SidebarItemHover = FromHex("#1A3256");
-    public static readonly Color SidebarItemActive = Blend(FromHex("#C86446"), NavyBottom, 0.24f);
-    public static readonly Color SidebarItemActiveBorder = Blend(FromHex("#D97757"), NavyBottom, 0.45f);
-    public static readonly Color SidebarAccentBar = FromHex("#D97757");
-    public static readonly Color SidebarActiveIcon = FromHex("#F2A88D");
-    public static readonly Color SidebarScrollThumb = FromHex("#3A5278");
-    public static readonly Color SidebarScrollThumbHover = FromHex("#53709E");
+    public static readonly Color SidebarDivider = FromHex("#2E2B25");
+    public static readonly Color SidebarText = FromHex("#EDE9DF");
+    public static readonly Color SidebarTextMuted = FromHex("#A39B8B");
+    public static readonly Color SidebarItemHover = FromHex("#26231D");
+    public static readonly Color SidebarItemActive = FromHex("#2D2618");
+    public static readonly Color SidebarItemActiveBorder = FromHex("#70561E");
+    public static readonly Color SidebarAccentBar = RoyalGold;
+    public static readonly Color SidebarActiveIcon = Champagne;
+    public static readonly Color SidebarScrollThumb = FromHex("#464034");
+    public static readonly Color SidebarScrollThumbHover = FromHex("#6E5E42");
 
     // ---------------------------------------------------------------- Palette Aliases (Shared across views & dialogs)
-    public static readonly Color Beige = FromHex("#E2E8F0");
-    public static readonly Color Ivory = Canvas;
-    public static readonly Color White = FromHex("#FFFFFF");
-    public static readonly Color Border = FromHex("#CBD5E1");
-    public static readonly Color TextPrimary = BrandNavy;
+    public static readonly Color Beige = FromHex("#E6DFCE");
+    public static readonly Color White = PureWhite;
+    public static readonly Color Border = FromHex("#DFD9CA");
+    public static readonly Color TextPrimary = Midnight;
 
-    /// <summary>Readable secondary text on white and slate surfaces.</summary>
-    public static readonly Color TextSecondary = FromHex("#475569");
+    /// <summary>Readable secondary text on white and ivory surfaces.</summary>
+    public static readonly Color TextSecondary = FromHex("#4A463E");
 
     /// <summary>Muted secondary/decorative grey for icons, captions, and hints.</summary>
     public static readonly Color Taupe = TextMuted;
 
-    /// <summary>Accent for highlights, active indicators and the current chart bar.</summary>
-    public static readonly Color Accent = BrandBlue;
+    /// <summary>Accent for highlights, active indicators, and primary brand emphasis.</summary>
+    public static readonly Color Accent = RoyalGold;
 
-    /// <summary>Primary button fill and link text (passes 4.5:1 with white).</summary>
-    public static readonly Color AccentStrong = BrandBlue;
+    /// <summary>High-contrast Bronze accent for links, eyebrows, and outlined selected states on light surfaces.</summary>
+    public static readonly Color AccentStrong = Bronze;
 
     /// <summary>Hover / pressed state for <see cref="AccentStrong"/>.</summary>
-    public static readonly Color AccentDark = BrandBlueHover;
+    public static readonly Color AccentDark = FromHex("#7D5810");
 
-    public static readonly Color PositiveDelta = FromHex("#15803D");
+    public static readonly Color PositiveDelta = FromHex("#166534");
     public static readonly Color NegativeDelta = ErrorAccent;
 
     /// <summary>Non-current chart bars.</summary>
-    public static readonly Color ChartBar = FromHex("#94A3B8");
+    public static readonly Color ChartBar = FromHex("#C9C1B0");
 
     /// <summary>Avatar circles behind initials.</summary>
-    public static readonly Color AvatarBack = FromHex("#DBEAFE");
+    public static readonly Color AvatarBack = Champagne;
 
     // Derived tints
     public static readonly Color AccentTint = SkyTint;
-    public static readonly Color AccentSelection = FromHex("#DBEAFE");
+    public static readonly Color AccentSelection = Champagne;
     public static readonly Color AccentBarHover = BrandBlueHover;
-    public static readonly Color ChartBarHover = TextMuted;
+    public static readonly Color ChartBarHover = Bronze;
     public static readonly Color SidebarHover = SidebarItemHover;
-    public static readonly Color GridHeaderBg = Color.FromArgb(0xF4, 0xF7, 0xFB);
-    public static readonly Color GridLine = Color.FromArgb(0xEA, 0xEE, 0xF5);
-    public static readonly Color RowAlt = Color.FromArgb(0xF9, 0xFB, 0xFD);
-    public static readonly Color RowHover = Color.FromArgb(0xF1, 0xF5, 0xFD);
-    public static readonly Color Divider = FromHex("#E2E8F0");
+    public static readonly Color GridHeaderBg = FromHex("#F7F4EC");
+    public static readonly Color GridLine = FromHex("#EFECE3");
+    public static readonly Color RowAlt = FromHex("#FCFBF8");
+    public static readonly Color RowHover = FromHex("#FAF3DC");
+    public static readonly Color Divider = FromHex("#EAE5D8");
+
+    // ---------------------------------------------------------------- Loyalty Tier Badges (Distinct Metallic Series)
+    public static readonly BadgeColors TierStandard = new(FromHex("#ECECE8"), FromHex("#52524E"), FromHex("#D4D4CE"));
+    public static readonly BadgeColors TierSilver = new(FromHex("#E2E6EC"), FromHex("#374151"), FromHex("#B4BECD"));
+    public static readonly BadgeColors TierGold = new(RoyalGold, Midnight, Bronze);
+    public static readonly BadgeColors TierPlatinum = new(Champagne, Midnight, FromHex("#A98734"));
 
     // ---------------------------------------------------------------- Status badges
     private static readonly BadgeColors Green = new(FromHex("#ECFDF5"), FromHex("#166534"));
-    private static readonly BadgeColors Amber = new(FromHex("#FFFBEB"), FromHex("#B45309"));
-    private static readonly BadgeColors Blue = new(FromHex("#EFF6FF"), FromHex("#1D4ED8"));
+    private static readonly BadgeColors Amber = new(FromHex("#FBF4E2"), FromHex("#8A5412"));
+    private static readonly BadgeColors Blue = new(FromHex("#EEF3F8"), FromHex("#2B4C73"));
     private static readonly BadgeColors Red = new(FromHex("#FEF2F2"), FromHex("#991B1B"));
-    private static readonly BadgeColors Muted = new(FromHex("#F1F5F9"), FromHex("#475569"));
+    private static readonly BadgeColors Muted = new(FromHex("#F0EDE5"), FromHex("#57534A"));
+
+    public static BadgeColors GetLoyaltyTierBadgeColors(string? tierCode) =>
+        (tierCode ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "platinum" => TierPlatinum,
+            "gold" => TierGold,
+            "silver" => TierSilver,
+            "standard" => TierStandard,
+            _ => Muted,
+        };
 
     /// <summary>
     /// Badge colours for property statuses (Published, Approved, Pending Review, Rejected, Draft, Unpublished),
@@ -200,10 +225,10 @@ internal static class Theme
             "offer" => Amber,
             "new" => Blue,
             "follow-up" => Muted,
-            "platinum" => Blue,
-            "gold" => Amber,
-            "silver" => Muted,
-            "standard" => Muted,
+            "platinum" => TierPlatinum,
+            "gold" => TierGold,
+            "silver" => TierSilver,
+            "standard" => TierStandard,
             "eligible" => Green,
             "not eligible" or "ineligible" => Red,
             "profile not evaluated" or "profilenotevaluated" => Amber,

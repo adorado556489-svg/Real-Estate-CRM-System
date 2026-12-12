@@ -184,7 +184,7 @@ public sealed class NavButton : InteractiveControl
             int badgeWidth = Math.Max(this.Px(24), size.Width + this.Px(12));
             var badge = new Rectangle(right - badgeWidth, (Height - badgeHeight) / 2, badgeWidth, badgeHeight);
             Shapes.FillRounded(g, badge, this.PxF(Theme.Radius.Small), _active ? Theme.SidebarAccentBar : Theme.SidebarDivider);
-            TextDraw.Draw(g, count, badgeFont, badge, Theme.White, TextDraw.CenterMiddle);
+            TextDraw.Draw(g, count, badgeFont, badge, _active ? Theme.Midnight : Theme.White, TextDraw.CenterMiddle);
             right = badge.Left - this.Px(6);
         }
 

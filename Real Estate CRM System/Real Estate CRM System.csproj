@@ -11,7 +11,13 @@
          namespaces, type names, and embedded .resx manifest resource names stay unchanged. -->
     <RootNamespace>RealEstate.desktop</RootNamespace>
     <AssemblyName>Real Estate CRM System</AssemblyName>
+    <ApplicationIcon>Assets\brand-logo.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\brand-logo.png" />
+    <EmbeddedResource Include="Assets\brand-logo.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <SignOutputFile Include="Real Estate CRM System.exe" />
